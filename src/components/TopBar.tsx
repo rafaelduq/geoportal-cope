@@ -1,12 +1,17 @@
 import type { StatusConta, Usuario } from '../types/models';
 import { LABEL_PERFIL } from '../utils/scenePreview';
 
+export type AbaPrincipal = 'CATALOGO' | 'MEUS_PEDIDOS';
+
 interface TopBarProps {
   usuarios: Usuario[];
   usuarioAtual: Usuario | null;
   onTrocarUsuario: (usuarioId: string) => void;
   onResetarDemo: () => void;
   totalCenasVisiveis: number;
+  abaAtiva: AbaPrincipal;
+  onTrocarAba: (aba: AbaPrincipal) => void;
+  totalPedidosVisiveis: number;
 }
 
 function classeStatusConta(status: StatusConta): string {
@@ -26,8 +31,11 @@ export function TopBar({
   onTrocarUsuario,
   onResetarDemo,
   totalCenasVisiveis,
+  abaAtiva,
+  onTrocarAba,
+  totalPedidosVisiveis,
 }: TopBarProps) {
-  const abasFuturas = ['Meus Pedidos', 'Fila COPE', 'Console ADMIN'];
+  const abasFuturas = ['Fila COPE', 'Console ADMIN'];
 
   return (
     <header className="topbar">
@@ -52,10 +60,15 @@ export function TopBar({
           <div>
             <div className="brand-title-row">
               <h1 className="brand-title">Geoportal do COPE</h1>
-              <span className="brand-module-pill">Módulo A · Catálogo Unificado</span>
+              <span className="brand-module-pill">
+                {abaAtiva === 'CATALOGO'
+                  ? 'Módulo A & C · Catálogo e Entregas'
+                  : 'Módulo B · Meus Pedidos (STAPI)'}
+              </span>
             </div>
             <p className="brand-subtitle">
-              Acervo STAC 1.0.0 · {totalCenasVisiveis} cena(s) visível(is) neste escopo
+              Acervo STAC 1.0.0 · {totalCenasVisiveis} cena(s) visível(is) · {totalPedidosVisiveis}{' '}
+              pedido(s) no escopo
             </p>
           </div>
         </div>
@@ -63,10 +76,21 @@ export function TopBar({
         <nav className="topbar-nav" aria-label="Navegação principal do Geoportal">
           <button
             type="button"
-            className="nav-tab nav-tab-active"
-            aria-current="page"
+            className={`nav-tab ${abaAtiva === 'CATALOGO' ? 'nav-tab-active' : ''}`}
+            aria-current={abaAtiva === 'CATALOGO' ? 'page' : undefined}
+            onClick={() => onTrocarAba('CATALOGO')}
           >
             Catálogo &amp; Mapa
+          </button>
+
+          <button
+            type="button"
+            className={`nav-tab ${abaAtiva === 'MEUS_PEDIDOS' ? 'nav-tab-active' : ''}`}
+            aria-current={abaAtiva === 'MEUS_PEDIDOS' ? 'page' : undefined}
+            onClick={() => onTrocarAba('MEUS_PEDIDOS')}
+          >
+            <span>Meus Pedidos</span>
+            <span className="nav-count-pill">{totalPedidosVisiveis}</span>
           </button>
 
           {abasFuturas.map((nome) => (

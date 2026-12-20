@@ -45,6 +45,7 @@ interface CatalogMapProps {
   onAlterarSwipeEsquerda: (id: string) => void;
   onAlterarSwipeDireita: (id: string) => void;
   enquadrarCenaTrigger: number;
+  onAbrirNovoPedido: () => void;
 }
 
 function criarBasemapLayer(basemap: BasemapId): L.TileLayer {
@@ -97,6 +98,7 @@ export function CatalogMap({
   onAlterarSwipeEsquerda,
   onAlterarSwipeDireita,
   enquadrarCenaTrigger,
+  onAbrirNovoPedido,
 }: CatalogMapProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -710,6 +712,20 @@ export function CatalogMap({
           title="Comparar duas cenas autorizadas ou cena vs. mapa base"
         >
           {swipeAtivo ? 'Fechar Swipe' : 'Comparador Swipe'}
+        </button>
+
+        <button
+          type="button"
+          disabled={!contaAtiva}
+          className={`map-tool-btn ${aoi ? 'map-tool-btn-primary-accent' : ''}`}
+          onClick={onAbrirNovoPedido}
+          title={
+            aoi
+              ? 'Criar novo pedido herdando a AOI ativa no mapa'
+              : 'Criar novo pedido de imageamento'
+          }
+        >
+          {aoi ? '+ Novo Pedido com AOI' : '+ Novo Pedido'}
         </button>
       </div>
 

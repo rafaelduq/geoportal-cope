@@ -19,6 +19,7 @@ interface SceneDetailsPanelProps {
   onFechar: () => void;
   onCentralizarMapa: (cenaId: string) => void;
   onCompararNoSwipe: (cenaId: string) => void;
+  onAbrirEntregas: (cenaId: string) => void;
 }
 
 export function SceneDetailsPanel({
@@ -28,6 +29,7 @@ export function SceneDetailsPanel({
   onFechar,
   onCentralizarMapa,
   onCompararNoSwipe,
+  onAbrirEntregas,
 }: SceneDetailsPanelProps) {
   const [copiado, setCopiado] = useState(false);
 
@@ -156,6 +158,15 @@ export function SceneDetailsPanel({
         </div>
         <code className="checksum-value mono">{checksum}</code>
       </div>
+
+      <button
+        type="button"
+        className="btn-details-delivery"
+        disabled={!item.pode_baixar && !item.pode_recortar && !item.pode_ftp}
+        onClick={() => onAbrirEntregas(cena.id)}
+      >
+        Entregas Otimizadas (Download / Clip &amp; Ship / FTP)
+      </button>
 
       <div className="details-actions-row">
         <button

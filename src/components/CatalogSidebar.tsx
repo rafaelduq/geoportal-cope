@@ -50,6 +50,7 @@ interface CatalogSidebarProps {
   onSolicitarLiberacao: (cenaId: string) => void;
   pedidosLiberacaoPorCenaId: Record<string, string>;
   onCompararNoSwipe: (cenaId: string) => void;
+  onAbrirNovoPedido: () => void;
   recolhido: boolean;
   onAlternarRecolhido: () => void;
 }
@@ -82,6 +83,7 @@ export function CatalogSidebar({
   onSolicitarLiberacao,
   pedidosLiberacaoPorCenaId,
   onCompararNoSwipe,
+  onAbrirNovoPedido,
   recolhido,
   onAlternarRecolhido,
 }: CatalogSidebarProps) {
@@ -120,15 +122,30 @@ export function CatalogSidebar({
             Sincronizado com o mapa · {itensFiltrados.length} de {totalVisiveisSemFiltro} cena(s)
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-icon-subtle"
-          onClick={onAlternarRecolhido}
-          title="Recolher painel lateral"
-          aria-label="Recolher painel lateral"
-        >
-          ◀
-        </button>
+        <div className="sidebar-header-actions">
+          <button
+            type="button"
+            className="btn-novo-pedido-compact"
+            disabled={!contaAtiva}
+            onClick={onAbrirNovoPedido}
+            title={
+              aoiResumo
+                ? 'Criar novo pedido reutilizando a AOI atual do mapa'
+                : 'Abrir formulário de solicitação de imagem'
+            }
+          >
+            + Novo Pedido
+          </button>
+          <button
+            type="button"
+            className="btn-icon-subtle"
+            onClick={onAlternarRecolhido}
+            title="Recolher painel lateral"
+            aria-label="Recolher painel lateral"
+          >
+            ◀
+          </button>
+        </div>
       </div>
 
       {!contaAtiva && usuarioAtual && (
@@ -261,13 +278,23 @@ export function CatalogSidebar({
                 {aoiResumo.label}
               </span>
             </div>
-            <button
-              type="button"
-              className="btn-chip-clear"
-              onClick={onLimparAoi}
-            >
-              Limpar AOI
-            </button>
+            <div className="aoi-chip-actions">
+              <button
+                type="button"
+                className="btn-aoi-solicitar"
+                disabled={!contaAtiva}
+                onClick={onAbrirNovoPedido}
+              >
+                Solicitar Imagem desta AOI
+              </button>
+              <button
+                type="button"
+                className="btn-chip-clear"
+                onClick={onLimparAoi}
+              >
+                Limpar AOI
+              </button>
+            </div>
           </div>
         )}
 
