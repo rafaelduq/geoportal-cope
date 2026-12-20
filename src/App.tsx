@@ -9,6 +9,7 @@ import {
   CatalogSidebar,
   type FiltrosCatalogo,
 } from './components/CatalogSidebar';
+import { CopeQueueView } from './components/CopeQueueView';
 import {
   DeliveryModal,
   type ParametrosExecucaoEntrega,
@@ -21,6 +22,7 @@ import {
   type ResultadoUploadAoiModal,
 } from './components/NewOrderModal';
 import { SceneDetailsPanel } from './components/SceneDetailsPanel';
+import type { DadosIngestaoSimulada } from './components/SimulatedIngestionModal';
 import { TopBar, type AbaPrincipal } from './components/TopBar';
 import {
   estaContaAtiva,
@@ -28,6 +30,7 @@ import {
   podeAcessarCenaCompleta,
   podeBaixarCena,
   podeExecutarAcao,
+  podeGerenciarPedidos,
   podeRecortarCena,
   podeSincronizarCenaNoMapa,
   podeUsarFtpCena,
@@ -46,15 +49,25 @@ import {
   type BBox,
   type CenaSTAC,
   type CenaVisivelParaUsuario,
+  type ClassificacaoCena,
   type EstadoAplicacao,
   type PedidoImageamento,
+  type PrioridadePedido,
   type RegistroEntrega,
+  type TipoRecursoAuditoria,
+  type Usuario,
 } from './types/models';
 import {
   converterFeatureCollectionParaGeometria,
   converterGeometriaParaFeatureCollection,
   formatarDescricaoComOrgao,
 } from './utils/antiduplicidade';
+import {
+  construirCenaIngeridaSimulada,
+  contarPedidosPendentesFilaCope,
+  gerarIdCenaDeterministico,
+  pedidoEstaFinalizado,
+} from './utils/copeDecisionSupport';
 import {
   avaliarPicoExtracaoUsuario,
   LABEL_MODAL_ENTREGA,
@@ -266,6 +279,16 @@ export function App() {
     [estado.pedidos, usuarioAtual]
   );
 
+  const podeAcessarFilaCope = useMemo(
+    () => podeGerenciarPedidos(usuarioAtual),
+    [usuarioAtual]
+  );
+
+  const totalPendentesFilaCope = useMemo(
+    () => contarPedidosPendentesFilaCope(estado.pedidos),
+    [estado.pedidos]
+  );
+
   const pedidosLiberacaoPorCenaId = useMemo(() => {
     const mapa: Record<string, string> = {};
     if (!usuarioAtual) return mapa;
@@ -324,14 +347,124 @@ export function App() {
     }
   }, [contaAtiva, cenasCompletasFiltradas, swipeDireitaId, swipeEsquerdaId]);
 
+  const registrarNegacaoPermissao = useCallback(
+    (params: {
+      ator?: Usuario | null;
+      acaoLog: string;
+      recursoTipo: TipoRecursoAuditoria;
+      recursoId: string;
+      decisao: ReturnType<typeof podeExecutarAcao>;
+      severidadeAlerta?: 'MEDIA' | 'ALTA' | 'CRITICA';
+      tituloToast?: string;
+      exibirToast?: boolean;
+    }) => {
+      const ator = params.ator ?? usuarioAtual;
+      const atorId = ator?.id ?? 'sessao-ausente';
+      const atorNome = ator?.nome ?? 'Sessão inválida';
+      const atorPerfil = ator?.perfil ?? 'SOLICITANTE';
+
+      const resNegado = storageRepository.atualizarEstado((atual) => {
+        const { estado: comLog, log } = anexarLog(atual, {
+          usuario_id: atorId,
+          usuario_nome: atorNome,
+          usuario_perfil: atorPerfil,
+          acao: params.acaoLog,
+          recurso_tipo: params.recursoTipo,
+          recurso_id: params.recursoId,
+          resultado: 'NEGADO',
+          detalhes: `Ator: ${atorNome} (${atorId} · ${atorPerfil}). Motivo do bloqueio: ${params.decisao.motivo}`,
+        });
+
+        if (params.decisao.gerar_alerta_etir && params.decisao.tipo_alerta) {
+          return anexarAlerta(comLog, {
+            tipo: params.decisao.tipo_alerta,
+            severidade: params.severidadeAlerta ?? 'ALTA',
+            ator_id: atorId,
+            ator_nome: atorNome,
+            recurso_id: params.recursoId,
+            resumo: `${params.acaoLog} bloqueado (${params.recursoId}): ${params.decisao.motivo}`,
+            log_ids_relacionados: [log.id],
+          }).estado;
+        }
+        return comLog;
+      });
+
+      setEstado(resNegado.estado);
+      if (params.exibirToast !== false) {
+        mostrarToast({
+          tipo: 'erro',
+          titulo: params.tituloToast ?? 'Ação bloqueada (permissions.ts)',
+          mensagem: params.decisao.motivo,
+        });
+      }
+    },
+    [usuarioAtual, mostrarToast]
+  );
+
+  const handleTrocarAba = useCallback(
+    (novaAba: AbaPrincipal) => {
+      if (novaAba === 'FILA_COPE') {
+        const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+        if (!decisao.permitido) {
+          registrarNegacaoPermissao({
+            ator: usuarioAtual,
+            acaoLog: 'ACESSO_FILA_COPE_NEGADO',
+            recursoTipo: 'SEGURANCA',
+            recursoId: 'fila-cope',
+            decisao,
+            tituloToast: 'Acesso negado à Fila COPE',
+          });
+          return;
+        }
+      }
+      setAbaAtiva(novaAba);
+    },
+    [usuarioAtual, registrarNegacaoPermissao]
+  );
+
   const handleTrocarUsuario = (novoUsuarioId: string) => {
     const proximoUsuario = estado.usuarios.find((u) => u.id === novoUsuarioId);
+    const bloqueioFilaNaTroca =
+      abaAtiva === 'FILA_COPE' && !podeGerenciarPedidos(proximoUsuario);
+    const decisaoFilaNaTroca = bloqueioFilaNaTroca
+      ? podeExecutarAcao(proximoUsuario, 'GERENCIAR_PEDIDOS')
+      : null;
+
     const res = storageRepository.atualizarEstado((atual) => {
       if (!atual.usuarios.some((u) => u.id === novoUsuarioId)) return atual;
-      return {
+      const comSessao: EstadoAplicacao = {
         ...atual,
         sessao_usuario_id: novoUsuarioId,
       };
+
+      if (bloqueioFilaNaTroca && decisaoFilaNaTroca) {
+        const atorId = proximoUsuario?.id ?? 'sessao-ausente';
+        const atorNome = proximoUsuario?.nome ?? 'Sessão inválida';
+        const atorPerfil = proximoUsuario?.perfil ?? 'SOLICITANTE';
+
+        const { estado: comLog, log } = anexarLog(comSessao, {
+          usuario_id: atorId,
+          usuario_nome: atorNome,
+          usuario_perfil: atorPerfil,
+          acao: 'ACESSO_FILA_COPE_FORA_ESCOPO',
+          recurso_tipo: 'SEGURANCA',
+          recurso_id: 'fila-cope',
+          resultado: 'NEGADO',
+          detalhes: `Troca de sessão com aba Fila COPE aberta bloqueada em modo fail-closed. Ator: ${atorNome} (${atorId} · ${atorPerfil}). Motivo: ${decisaoFilaNaTroca.motivo}`,
+        });
+
+        return anexarAlerta(comLog, {
+          tipo: decisaoFilaNaTroca.tipo_alerta ?? 'ACESSO_FORA_ESCOPO',
+          severidade: 'ALTA',
+          ator_id: atorId,
+          ator_nome: atorNome,
+          recurso_id: 'fila-cope',
+          resumo: `Acesso fora de escopo à Fila COPE após troca de sessão (${atorNome}): ${decisaoFilaNaTroca.motivo}`,
+          log_ids_relacionados: [log.id],
+        }).estado;
+      }
+
+      return comSessao;
     });
 
     setEstado(res.estado);
@@ -351,7 +484,13 @@ export function App() {
       setFiltros((prev) => ({ ...prev, classificacao: 'TODAS' }));
     }
 
-    if (proximoUsuario && !estaContaAtiva(proximoUsuario)) {
+    if (bloqueioFilaNaTroca && proximoUsuario) {
+      mostrarToast({
+        tipo: 'erro',
+        titulo: 'Fila COPE bloqueada (fail-closed)',
+        mensagem: `${proximoUsuario.nome} não possui permissão para operar a Fila COPE. Evento registrado na auditoria ETIR.`,
+      });
+    } else if (proximoUsuario && !estaContaAtiva(proximoUsuario)) {
       mostrarToast({
         tipo: 'erro',
         titulo: `Conta ${proximoUsuario.status_conta} (fail-closed)`,
@@ -1399,6 +1538,1041 @@ export function App() {
     [entregaModalContexto, cenasOriginaisPorId, usuarioAtual, mostrarToast]
   );
 
+  const handleRepriorizarPedido = useCallback(
+    (
+      pedidoId: string,
+      novaPrioridade: PrioridadePedido,
+      justificativa: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'REPRIORIZACAO_DEMANDA_NEGADA',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Repriorização não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const motivoLimpo = justificativa.trim();
+      if (motivoLimpo.length < 10) {
+        return {
+          ok: false,
+          erro: 'Informe a justificativa obrigatória (mínimo de 10 caracteres).',
+        };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+      let prioridadeAnterior = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idx === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idx];
+        if (pedidoEstaFinalizado(pedido)) {
+          erroNegocio = 'Pedidos finalizados não podem ser repriorizados.';
+          return atual;
+        }
+        if (pedido.prioridade === novaPrioridade) {
+          erroNegocio = 'A nova prioridade deve ser diferente da prioridade atual.';
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+        prioridadeAnterior = pedido.prioridade;
+
+        const detalhesRastreabilidade = `Pedido ${pedido.codigo} (${pedido.id}) repriorizado de ${pedido.prioridade} para ${novaPrioridade} por ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}). Motivo: ${motivoLimpo}`;
+
+        const atualizado: PedidoImageamento = {
+          ...pedido,
+          prioridade: novaPrioridade,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'REPRIORIZACAO_DEMANDA',
+              detalhes: detalhesRastreabilidade,
+              status_anterior: pedido.status,
+              status_novo: pedido.status,
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idx] = atualizado;
+
+        return anexarLog(
+          { ...atual, pedidos: pedidosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'REPRIORIZACAO_DEMANDA',
+            recurso_tipo: 'PEDIDO',
+            recurso_id: pedido.id,
+            resultado: 'SUCESSO',
+            detalhes: detalhesRastreabilidade,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Prioridade atualizada (${codigoPedido})`,
+        mensagem: `Demanda alterada de ${prioridadeAnterior} para ${novaPrioridade} com justificativa auditada.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleDefinirSistemaAtendimento = useCallback(
+    (
+      pedidoId: string,
+      sistemaId: string,
+      observacao?: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'ENCAMINHAMENTO_SENSOR_NEGADO',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Encaminhamento não autorizado',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+      let siglaSistema = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idx === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idx];
+        if (pedidoEstaFinalizado(pedido)) {
+          erroNegocio = 'Pedidos finalizados não permitem troca de sistema.';
+          return atual;
+        }
+
+        const sistema = atual.sistemas.find((s) => s.id === sistemaId && s.ativo);
+        if (!sistema) {
+          erroNegocio = 'Sistema espacial selecionado não está ativo ou não existe.';
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+        siglaSistema = sistema.sigla;
+        const obsLimpa = observacao?.trim();
+
+        const detalhes = `Pedido ${pedido.codigo} (${pedido.id}) encaminhado para ${sistema.sigla} — ${sistema.nome} (${sistema.tipo_sensor}) por ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${
+          obsLimpa ? ` Observação: ${obsLimpa}` : ''
+        }`;
+
+        const atualizado: PedidoImageamento = {
+          ...pedido,
+          sistema_preferencial_id: sistema.id,
+          tipo_sensor: sistema.tipo_sensor,
+          max_nuvens_pct:
+            sistema.tipo_sensor === 'SAR'
+              ? undefined
+              : pedido.max_nuvens_pct ?? 20,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'ENCAMINHAMENTO_SENSOR_DEFINIDO',
+              detalhes,
+              status_anterior: pedido.status,
+              status_novo: pedido.status,
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idx] = atualizado;
+
+        return anexarLog(
+          { ...atual, pedidos: pedidosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'ENCAMINHAMENTO_SENSOR_DEFINIDO',
+            recurso_tipo: 'PEDIDO',
+            recurso_id: pedido.id,
+            resultado: 'SUCESSO',
+            detalhes,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Sistema definido (${codigoPedido})`,
+        mensagem: `Atendimento direcionado ao sistema espacial ${siglaSistema}.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAvancarStatusStapi = useCallback(
+    (
+      pedidoId: string,
+      proximoStatus: 'TRIAGEM' | 'APROVADO' | 'EM_COLETA',
+      sistemaId?: string,
+      observacao?: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'TRANSICAO_STAPI_NEGADA',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Transição STAPI não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const transicoesPermitidas: Record<
+        'TRIAGEM' | 'APROVADO' | 'EM_COLETA',
+        PedidoImageamento['status']
+      > = {
+        TRIAGEM: 'SOLICITADO',
+        APROVADO: 'TRIAGEM',
+        EM_COLETA: 'APROVADO',
+      };
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idx === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idx];
+        if (pedido.modalidade !== 'NOVA_COLETA') {
+          erroNegocio = 'A esteira orbital de coleta aplica-se apenas a pedidos NOVA_COLETA.';
+          return atual;
+        }
+        if (pedido.status !== transicoesPermitidas[proximoStatus]) {
+          erroNegocio = `Transição inválida: esperado status ${transicoesPermitidas[proximoStatus]}, encontrado ${pedido.status}.`;
+          return atual;
+        }
+
+        const idSistemaAlvo = sistemaId || pedido.sistema_preferencial_id;
+        const sistema = idSistemaAlvo
+          ? atual.sistemas.find((s) => s.id === idSistemaAlvo && s.ativo)
+          : undefined;
+
+        if ((proximoStatus === 'APROVADO' || proximoStatus === 'EM_COLETA') && !sistema) {
+          erroNegocio = 'Selecione um sistema espacial ativo para aprovar ou iniciar coleta.';
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+        const stapiNovo = mapearParaStapiStatus(proximoStatus);
+        const obsLimpa = observacao?.trim();
+
+        const acaoLog =
+          proximoStatus === 'TRIAGEM'
+            ? 'TRIAGEM_INICIADA'
+            : proximoStatus === 'APROVADO'
+              ? 'PROGRAMACAO_ORBITAL_APROVADA'
+              : 'COLETA_ORBITAL_INICIADA';
+
+        const detalhes = `Pedido ${pedido.codigo} (${pedido.id}): ${pedido.status} → ${proximoStatus} (STAPI: ${stapiNovo})${
+          sistema ? ` via sistema ${sistema.sigla} (${sistema.tipo_sensor})` : ''
+        } por ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${
+          obsLimpa ? ` Observação: ${obsLimpa}` : ''
+        }`;
+
+        const atualizado: PedidoImageamento = {
+          ...pedido,
+          status: proximoStatus,
+          stapi_order_status: stapiNovo,
+          sistema_preferencial_id: sistema?.id ?? pedido.sistema_preferencial_id,
+          tipo_sensor: sistema?.tipo_sensor ?? pedido.tipo_sensor,
+          max_nuvens_pct:
+            sistema?.tipo_sensor === 'SAR'
+              ? undefined
+              : pedido.max_nuvens_pct,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: acaoLog,
+              detalhes,
+              status_anterior: pedido.status,
+              status_novo: proximoStatus,
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idx] = atualizado;
+
+        return anexarLog(
+          { ...atual, pedidos: pedidosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: acaoLog,
+            recurso_tipo: 'PEDIDO',
+            recurso_id: pedido.id,
+            resultado: 'SUCESSO',
+            detalhes,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Esteira STAPI atualizada (${codigoPedido})`,
+        mensagem: `Pedido avançou para ${proximoStatus} (STAPI: ${mapearParaStapiStatus(proximoStatus)}).`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAtenderPedidoPeloAcervo = useCallback(
+    (
+      pedidoId: string,
+      cenaId: string,
+      observacao?: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'ATENDIMENTO_ACERVO_COPE_NEGADO',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Atendimento pelo acervo bloqueado',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+      let stacIdVinculado = '';
+      let desbloqueouRestrita = false;
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idxPedido = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idxPedido === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idxPedido];
+        if (pedidoEstaFinalizado(pedido)) {
+          erroNegocio = 'Este pedido já foi finalizado.';
+          return atual;
+        }
+
+        const cena = atual.cenas.find((c) => c.id === cenaId);
+        if (!cena) {
+          erroNegocio = 'Cena selecionada não encontrada no acervo.';
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+        stacIdVinculado = cena.stac_id;
+        const obsLimpa = observacao?.trim();
+
+        let usuariosAtualizados = atual.usuarios;
+        if (cena.classificacao === 'RESTRITA') {
+          desbloqueouRestrita = true;
+          usuariosAtualizados = atual.usuarios.map((u) => {
+            if (u.id !== pedido.solicitante_id) return u;
+            if (u.cenas_restritas_autorizadas_ids.includes(cena.id)) return u;
+            return {
+              ...u,
+              cenas_restritas_autorizadas_ids: [
+                ...u.cenas_restritas_autorizadas_ids,
+                cena.id,
+              ],
+            };
+          });
+        }
+
+        const checksum = cena.assets.visual['file:checksum'] || cena.sha256_mock;
+        const detalhes = `Pedido ${pedido.codigo} (${pedido.id}) atendido pelo acervo existente evitando coleta duplicada. Cena vinculada: ${cena.stac_id} (${cena.id} · ${cena.classificacao})${
+          desbloqueouRestrita ? ' com autorização pontual concedida ao solicitante' : ''
+        }. Ator: ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${
+          obsLimpa ? ` Observação: ${obsLimpa}` : ''
+        }`;
+
+        const pedidoAtualizado: PedidoImageamento = {
+          ...pedido,
+          status: 'ENTREGUE',
+          stapi_order_status: mapearParaStapiStatus('ENTREGUE'),
+          cena_referencia_id: cena.id,
+          cenas_vinculadas_ids: Array.from(
+            new Set([cena.id, ...pedido.cenas_vinculadas_ids])
+          ),
+          duplicidade_detectada: true,
+          liberacao_acesso_aprovada:
+            cena.classificacao === 'RESTRITA'
+              ? true
+              : pedido.liberacao_acesso_aprovada,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'ATENDIDO_PELO_ACERVO_COPE',
+              detalhes,
+              status_anterior: pedido.status,
+              status_novo: 'ENTREGUE',
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idxPedido] = pedidoAtualizado;
+
+        return anexarLog(
+          {
+            ...atual,
+            usuarios: usuariosAtualizados,
+            pedidos: pedidosAtualizados,
+          },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'ATENDIDO_PELO_ACERVO_COPE',
+            recurso_tipo: 'PEDIDO',
+            recurso_id: pedido.id,
+            resultado: 'SUCESSO',
+            detalhes,
+            sha256_mock: checksum,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Pedido ${codigoPedido} atendido pelo acervo`,
+        mensagem: desbloqueouRestrita
+          ? `Cena RESTRITA ${stacIdVinculado} vinculada, liberada ao solicitante e concluída como ENTREGUE.`
+          : `Cena ${stacIdVinculado} vinculada ao pedido e concluída como ENTREGUE.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAprovarLiberacaoPedido = useCallback(
+    (pedidoId: string, observacao?: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'APROVAR_LIBERACAO_ACESSO');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'LIBERACAO_ACESSO_NEGADA',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Aprovação de liberação negada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+      let stacIdLiberado = '';
+      let nomeSolicitante = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idxPedido = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idxPedido === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idxPedido];
+        if (pedido.modalidade !== 'LIBERACAO_ACESSO') {
+          erroNegocio = 'Este pedido não é da modalidade LIBERACAO_ACESSO.';
+          return atual;
+        }
+        if (pedidoEstaFinalizado(pedido)) {
+          erroNegocio = 'Este pedido de liberação já foi finalizado.';
+          return atual;
+        }
+
+        const cena = pedido.cena_referencia_id
+          ? atual.cenas.find((c) => c.id === pedido.cena_referencia_id)
+          : undefined;
+        if (!cena) {
+          erroNegocio = 'Cena RESTRITA referenciada não foi encontrada no acervo.';
+          return atual;
+        }
+
+        const solicitante = atual.usuarios.find((u) => u.id === pedido.solicitante_id);
+        if (!solicitante) {
+          erroNegocio = 'Solicitante do pedido não encontrado.';
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+        stacIdLiberado = cena.stac_id;
+        nomeSolicitante = solicitante.nome;
+        const obsLimpa = observacao?.trim();
+
+        const usuariosAtualizados = atual.usuarios.map((u) => {
+          if (u.id !== solicitante.id) return u;
+          if (u.cenas_restritas_autorizadas_ids.includes(cena.id)) return u;
+          return {
+            ...u,
+            cenas_restritas_autorizadas_ids: [
+              ...u.cenas_restritas_autorizadas_ids,
+              cena.id,
+            ],
+          };
+        });
+
+        const checksum = cena.assets.visual['file:checksum'] || cena.sha256_mock;
+        const detalhes = `Liberação de acesso aprovada para o pedido ${pedido.codigo} (${pedido.id}): cena RESTRITA ${cena.stac_id} (${cena.id}) desbloqueada para ${solicitante.nome} (${solicitante.id}). Ator: ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${
+          obsLimpa ? ` Despacho: ${obsLimpa}` : ''
+        }`;
+
+        const pedidoAtualizado: PedidoImageamento = {
+          ...pedido,
+          status: 'ENTREGUE',
+          stapi_order_status: mapearParaStapiStatus('ENTREGUE'),
+          liberacao_acesso_aprovada: true,
+          cenas_vinculadas_ids: Array.from(
+            new Set([cena.id, ...pedido.cenas_vinculadas_ids])
+          ),
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'LIBERACAO_ACESSO_APROVADA',
+              detalhes,
+              status_anterior: pedido.status,
+              status_novo: 'ENTREGUE',
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idxPedido] = pedidoAtualizado;
+
+        return anexarLog(
+          {
+            ...atual,
+            usuarios: usuariosAtualizados,
+            pedidos: pedidosAtualizados,
+          },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'LIBERACAO_ACESSO_APROVADA',
+            recurso_tipo: 'CENA',
+            recurso_id: cena.id,
+            resultado: 'SUCESSO',
+            detalhes,
+            sha256_mock: checksum,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Cena RESTRITA desbloqueada (${codigoPedido})`,
+        mensagem: `${stacIdLiberado} foi liberada para ${nomeSolicitante} e o pedido foi concluído como ENTREGUE.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleRejeitarPedido = useCallback(
+    (pedidoId: string, motivo: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'REJEICAO_PEDIDO_NEGADA',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Rejeição não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const motivoLimpo = motivo.trim();
+      if (motivoLimpo.length < 10) {
+        return {
+          ok: false,
+          erro: 'Informe o motivo obrigatório da rejeição (mínimo de 10 caracteres).',
+        };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idx === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idx];
+        if (pedidoEstaFinalizado(pedido)) {
+          erroNegocio = 'Pedidos já finalizados não podem ser rejeitados.';
+          return atual;
+        }
+
+        const cenaRef = pedido.cena_referencia_id
+          ? atual.cenas.find((c) => c.id === pedido.cena_referencia_id)
+          : undefined;
+        const agoraIso = new Date().toISOString();
+        codigoPedido = pedido.codigo;
+
+        const detalhes = `Pedido ${pedido.codigo} (${pedido.id})${
+          cenaRef ? ` [ref. cena ${cenaRef.stac_id} (${cenaRef.id})]` : ''
+        } rejeitado por ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}). Status anterior: ${pedido.status}. Motivo: ${motivoLimpo}`;
+
+        const atualizado: PedidoImageamento = {
+          ...pedido,
+          status: 'REJEITADO',
+          stapi_order_status: mapearParaStapiStatus('REJEITADO'),
+          liberacao_acesso_aprovada:
+            pedido.modalidade === 'LIBERACAO_ACESSO'
+              ? false
+              : pedido.liberacao_acesso_aprovada,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'PEDIDO_REJEITADO',
+              detalhes,
+              status_anterior: pedido.status,
+              status_novo: 'REJEITADO',
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idx] = atualizado;
+
+        return anexarLog(
+          { ...atual, pedidos: pedidosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'PEDIDO_REJEITADO',
+            recurso_tipo: 'PEDIDO',
+            recurso_id: pedido.id,
+            resultado: 'SUCESSO',
+            detalhes,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'info',
+        titulo: `Pedido ${codigoPedido} rejeitado`,
+        mensagem: 'Status STAPI encerrado como rejected com motivo registrado na auditoria.',
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleIngerirCenaPedido = useCallback(
+    (
+      pedidoId: string,
+      dados: DadosIngestaoSimulada
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'INGESTAO_CENA_NEGADA',
+          recursoTipo: 'PEDIDO',
+          recursoId: pedidoId,
+          decisao,
+          tituloToast: 'Ingestão simulada não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let codigoPedido = '';
+      let stacIdCriado = '';
+      let classificacaoCriada: ClassificacaoCena = 'ABERTA';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idxPedido = atual.pedidos.findIndex((p) => p.id === pedidoId);
+        if (idxPedido === -1) {
+          erroNegocio = 'Pedido não encontrado.';
+          return atual;
+        }
+        const pedido = atual.pedidos[idxPedido];
+        if (pedido.modalidade !== 'NOVA_COLETA' || pedido.status !== 'EM_COLETA') {
+          erroNegocio =
+            'A ingestão simulada exige pedido NOVA_COLETA no status EM_COLETA.';
+          return atual;
+        }
+
+        const sistema = atual.sistemas.find((s) => s.id === dados.sistemaId && s.ativo);
+        if (!sistema) {
+          erroNegocio = 'Sistema espacial de atendimento não está ativo.';
+          return atual;
+        }
+
+        const stacIdLimpo = dados.stacId.trim().toUpperCase();
+        if (atual.cenas.some((c) => c.stac_id.toUpperCase() === stacIdLimpo)) {
+          erroNegocio = `Já existe cena catalogada com stac_id ${stacIdLimpo}.`;
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        const novaCena = construirCenaIngeridaSimulada({
+          id: gerarIdCenaDeterministico(atual.cenas),
+          pedido,
+          sistema,
+          stacId: stacIdLimpo,
+          titulo: dados.titulo,
+          regiaoLabel: dados.regiaoLabel,
+          classificacao: dados.classificacao,
+          nuvensPct: dados.nuvensPct,
+          tamanhoMb: dados.tamanhoMb,
+          dataAquisicaoIso: agoraIso,
+        });
+
+        codigoPedido = pedido.codigo;
+        stacIdCriado = novaCena.stac_id;
+        classificacaoCriada = novaCena.classificacao;
+
+        let usuariosAtualizados = atual.usuarios;
+        let autorizouSolicitante = false;
+        if (novaCena.classificacao === 'RESTRITA' && dados.autorizarSolicitante) {
+          autorizouSolicitante = true;
+          usuariosAtualizados = atual.usuarios.map((u) => {
+            if (u.id !== pedido.solicitante_id) return u;
+            if (u.cenas_restritas_autorizadas_ids.includes(novaCena.id)) return u;
+            return {
+              ...u,
+              cenas_restritas_autorizadas_ids: [
+                ...u.cenas_restritas_autorizadas_ids,
+                novaCena.id,
+              ],
+            };
+          });
+        }
+
+        const obsLimpa = dados.observacao?.trim();
+        const detalhes = `Cena STAC ${novaCena.stac_id} (${novaCena.id}) catalogada via ingestão simulada para o pedido ${pedido.codigo} (${pedido.id}). Sistema: ${sistema.sigla} (${sistema.tipo_sensor}) · Classificação inicial: ${novaCena.classificacao}${
+          autorizouSolicitante ? ' (acesso pontual concedido ao solicitante)' : ''
+        }. Ator: ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${
+          obsLimpa ? ` Observação: ${obsLimpa}` : ''
+        }`;
+
+        const pedidoAtualizado: PedidoImageamento = {
+          ...pedido,
+          status: 'ENTREGUE',
+          stapi_order_status: mapearParaStapiStatus('ENTREGUE'),
+          sistema_preferencial_id: sistema.id,
+          tipo_sensor: sistema.tipo_sensor,
+          cena_referencia_id: novaCena.id,
+          cenas_vinculadas_ids: [novaCena.id, ...pedido.cenas_vinculadas_ids],
+          liberacao_acesso_aprovada: autorizouSolicitante
+            ? true
+            : pedido.liberacao_acesso_aprovada,
+          atualizado_em: agoraIso,
+          historico: [
+            ...pedido.historico,
+            {
+              id: gerarId('ev'),
+              timestamp: agoraIso,
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              ator_perfil: usuarioAtual.perfil,
+              acao: 'INGESTAO_SIMULADA_CATALOGADA',
+              detalhes,
+              status_anterior: 'EM_COLETA',
+              status_novo: 'ENTREGUE',
+            },
+          ],
+        };
+
+        const pedidosAtualizados = [...atual.pedidos];
+        pedidosAtualizados[idxPedido] = pedidoAtualizado;
+
+        return anexarLog(
+          {
+            ...atual,
+            usuarios: usuariosAtualizados,
+            cenas: [novaCena, ...atual.cenas],
+            pedidos: pedidosAtualizados,
+          },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'INGESTAO_CENA_STAC',
+            recurso_tipo: 'CENA',
+            recurso_id: novaCena.id,
+            resultado: 'SUCESSO',
+            detalhes,
+            sha256_mock: novaCena.sha256_mock,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Cena ${stacIdCriado} catalogada (${codigoPedido})`,
+        mensagem: `Ingestão concluída (${classificacaoCriada}), SHA-256 registrado e pedido entregue ao solicitante.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAlterarClassificacaoCena = useCallback(
+    (
+      cenaId: string,
+      novaClassificacao: ClassificacaoCena,
+      motivo: string
+    ): { ok: boolean; erro?: string } => {
+      const cenaAlvo = cenasOriginaisPorId.get(cenaId);
+      const decisao = podeExecutarAcao(usuarioAtual, 'ALTERAR_CLASSIFICACAO_CENA', {
+        cena: cenaAlvo,
+      });
+
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'ALTERACAO_CLASSIFICACAO_NEGADA',
+          recursoTipo: 'CENA',
+          recursoId: cenaId,
+          decisao,
+          severidadeAlerta: 'ALTA',
+          tituloToast: 'Alteração de classificação bloqueada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const motivoLimpo = motivo.trim();
+      if (motivoLimpo.length < 10) {
+        return {
+          ok: false,
+          erro: 'Informe o motivo obrigatório da reclassificação (mínimo de 10 caracteres).',
+        };
+      }
+
+      let erroNegocio: string | null = null;
+      let stacIdAtualizado = '';
+      let transicaoLabel = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idxCena = atual.cenas.findIndex((c) => c.id === cenaId);
+        if (idxCena === -1) {
+          erroNegocio = 'Cena não encontrada no acervo.';
+          return atual;
+        }
+        const cena = atual.cenas[idxCena];
+        if (cena.classificacao === novaClassificacao) {
+          erroNegocio = `A cena já está classificada como ${novaClassificacao}.`;
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+        const classificacaoAnterior = cena.classificacao;
+        stacIdAtualizado = cena.stac_id;
+        transicaoLabel = `${classificacaoAnterior} → ${novaClassificacao}`;
+        const checksum = cena.assets.visual['file:checksum'] || cena.sha256_mock;
+
+        const cenaAtualizada: CenaSTAC = {
+          ...cena,
+          classificacao: novaClassificacao,
+          properties: {
+            ...cena.properties,
+            'cope:classificacao': novaClassificacao,
+          },
+        };
+
+        const cenasAtualizadas = [...atual.cenas];
+        cenasAtualizadas[idxCena] = cenaAtualizada;
+
+        const protocolosVinculados: string[] = [];
+        const pedidosAtualizados = atual.pedidos.map((pedido) => {
+          const vinculada =
+            pedido.cena_referencia_id === cena.id ||
+            pedido.cenas_vinculadas_ids.includes(cena.id);
+          if (!vinculada) return pedido;
+
+          protocolosVinculados.push(pedido.codigo);
+          return {
+            ...pedido,
+            atualizado_em: agoraIso,
+            historico: [
+              ...pedido.historico,
+              {
+                id: gerarId('ev'),
+                timestamp: agoraIso,
+                ator_id: usuarioAtual.id,
+                ator_nome: usuarioAtual.nome,
+                ator_perfil: usuarioAtual.perfil,
+                acao: 'CLASSIFICACAO_CENA_ALTERADA',
+                detalhes: `Cena ${cena.stac_id} (${cena.id}) reclassificada ${transicaoLabel} por ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}). Pedido vinculado: ${pedido.codigo} (${pedido.id}). Motivo: ${motivoLimpo}`,
+                status_anterior: pedido.status,
+                status_novo: pedido.status,
+              },
+            ],
+          };
+        });
+
+        const textoVinculos =
+          protocolosVinculados.length > 0
+            ? ` Pedidos vinculados: ${protocolosVinculados.join(', ')}.`
+            : '';
+
+        const detalhesLog = `Reclassificação da cena ${cena.stac_id} (${cena.id}): ${transicaoLabel}. Ator: ${usuarioAtual.nome} (${usuarioAtual.id} · ${usuarioAtual.perfil}).${textoVinculos} Motivo: ${motivoLimpo}`;
+
+        const { estado: comLog, log } = anexarLog(
+          {
+            ...atual,
+            cenas: cenasAtualizadas,
+            pedidos: pedidosAtualizados,
+          },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'ALTERACAO_CLASSIFICACAO_CENA',
+            recurso_tipo: 'CENA',
+            recurso_id: cena.id,
+            resultado: 'SUCESSO',
+            detalhes: detalhesLog,
+            sha256_mock: checksum,
+          }
+        );
+
+        return anexarAlerta(comLog, {
+          tipo: 'TROCA_CLASSIFICACAO',
+          severidade: 'ALTA',
+          ator_id: usuarioAtual.id,
+          ator_nome: usuarioAtual.nome,
+          recurso_id: cena.id,
+          resumo: `Troca de classificação em ${cena.stac_id} (${cena.id}): ${transicaoLabel} por ${usuarioAtual.nome}. Motivo: ${motivoLimpo}`,
+          log_ids_relacionados: [log.id],
+        }).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'info',
+        titulo: `Classificação alterada (${stacIdAtualizado})`,
+        mensagem: `Transição ${transicaoLabel} aplicada com log e alerta ETIR (TROCA_CLASSIFICACAO) registrados.`,
+      });
+      return { ok: true };
+    },
+    [cenasOriginaisPorId, usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
   const cenaEntregaModal = useMemo(
     () =>
       entregaModalContexto
@@ -1416,8 +2590,10 @@ export function App() {
         onResetarDemo={handleResetarDemo}
         totalCenasVisiveis={cenasVisiveis.length}
         abaAtiva={abaAtiva}
-        onTrocarAba={setAbaAtiva}
+        onTrocarAba={handleTrocarAba}
         totalPedidosVisiveis={pedidosVisiveis.length}
+        podeAcessarFilaCope={podeAcessarFilaCope}
+        totalPendentesFilaCope={totalPendentesFilaCope}
       />
 
       {abaAtiva === 'CATALOGO' ? (
@@ -1485,10 +2661,11 @@ export function App() {
               onCentralizarMapa={handleCentralizarCena}
               onCompararNoSwipe={handleCompararNoSwipe}
               onAbrirEntregas={(cenaId) => handleAbrirModalEntrega(cenaId)}
+              onAlterarClassificacaoCena={handleAlterarClassificacaoCena}
             />
           </div>
         </main>
-      ) : (
+      ) : abaAtiva === 'MEUS_PEDIDOS' ? (
         <main className="eo-workspace">
           <MyOrdersView
             usuarioAtual={usuarioAtual}
@@ -1508,6 +2685,34 @@ export function App() {
                 protocoloPedido
               )
             }
+          />
+        </main>
+      ) : (
+        <main className="eo-workspace">
+          <CopeQueueView
+            usuarioAtual={usuarioAtual}
+            contaAtiva={contaAtiva}
+            usuarios={estado.usuarios}
+            sistemas={estado.sistemas}
+            cenas={estado.cenas}
+            pedidos={estado.pedidos}
+            onVoltarCatalogo={() => setAbaAtiva('CATALOGO')}
+            onVerAoiNoMapa={handleVerAoiPedidoNoMapa}
+            onAbrirCenaNoMapa={handleAbrirCenaDoPedidoNoMapa}
+            onAbrirEntregasCena={(cenaId, bboxPedido, protocoloPedido) =>
+              handleAbrirModalEntrega(
+                cenaId,
+                { label: `AOI ${protocoloPedido}`, bbox: bboxPedido },
+                protocoloPedido
+              )
+            }
+            onRepriorizarPedido={handleRepriorizarPedido}
+            onDefinirSistemaAtendimento={handleDefinirSistemaAtendimento}
+            onAvancarStatusStapi={handleAvancarStatusStapi}
+            onAtenderPedidoPeloAcervo={handleAtenderPedidoPeloAcervo}
+            onAprovarLiberacaoPedido={handleAprovarLiberacaoPedido}
+            onRejeitarPedido={handleRejeitarPedido}
+            onIngerirCenaPedido={handleIngerirCenaPedido}
           />
         </main>
       )}

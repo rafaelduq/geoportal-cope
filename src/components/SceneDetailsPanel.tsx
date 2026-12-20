@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react';
-import { podeVisualizarMiniatura } from '../security/permissions';
+import {
+  podeAlterarClassificacaoCena,
+  podeVisualizarMiniatura,
+} from '../security/permissions';
 import type {
   CenaVisivelParaUsuario,
+  ClassificacaoCena,
   SistemaEspacial,
   Usuario,
 } from '../types/models';
@@ -20,6 +24,11 @@ interface SceneDetailsPanelProps {
   onCentralizarMapa: (cenaId: string) => void;
   onCompararNoSwipe: (cenaId: string) => void;
   onAbrirEntregas: (cenaId: string) => void;
+  onAlterarClassificacaoCena?: (
+    cenaId: string,
+    novaClassificacao: ClassificacaoCena,
+    motivo: string
+  ) => { ok: boolean; erro?: string };
 }
 
 export function SceneDetailsPanel({
@@ -30,12 +39,22 @@ export function SceneDetailsPanel({
   onCentralizarMapa,
   onCompararNoSwipe,
   onAbrirEntregas,
+  onAlterarClassificacaoCena,
 }: SceneDetailsPanelProps) {
   const [copiado, setCopiado] = useState(false);
+  const [formClassificacaoAberto, setFormClassificacaoAberto] = useState(false);
+  const [motivoReclassificacao, setMotivoReclassificacao] = useState('');
+  const [erroReclassificacao, setErroReclassificacao] = useState<string | null>(null);
 
   useEffect(() => {
     setCopiado(false);
   }, [item?.cena.id]);
+
+  useEffect(() => {
+    setFormClassificacaoAberto(false);
+    setMotivoReclassificacao('');
+    setErroReclassificacao(null);
+  }, [item?.cena.id, item?.cena.classificacao]);
 
   if (!item || !podeVisualizarMiniatura(usuarioAtual, item.cena)) {
     return null;
@@ -43,6 +62,45 @@ export function SceneDetailsPanel({
 
   const { cena } = item;
   const checksum = cena.assets.visual['file:checksum'] || cena.sha256_mock;
+  const novaClassificacaoAlvo: ClassificacaoCena =
+    cena.classificacao === 'ABERTA' ? 'RESTRITA' : 'ABERTA';
+  // Controle exibido exclusivamente para perfil ADMIN com conta ATIVA (double-check)
+  const podeReclassificar = Boolean(
+    onAlterarClassificacaoCena &&
+      item.pode_alterar_classificacao &&
+      podeAlterarClassificacaoCena(usuarioAtual)
+  );
+
+  const handleConfirmarReclassificacao = (ev: React.FormEvent) => {
+    ev.preventDefault();
+    setErroReclassificacao(null);
+
+    if (!onAlterarClassificacaoCena) return;
+
+    const motivoLimpo = motivoReclassificacao.trim();
+    if (motivoLimpo.length < 10) {
+      setErroReclassificacao(
+        'Informe o motivo obrigatório da reclassificação (mínimo de 10 caracteres).'
+      );
+      return;
+    }
+
+    const res = onAlterarClassificacaoCena(
+      cena.id,
+      novaClassificacaoAlvo,
+      motivoLimpo
+    );
+    if (!res.ok) {
+      setErroReclassificacao(
+        res.erro ?? 'Não foi possível alterar a classificação da cena.'
+      );
+      return;
+    }
+
+    setFormClassificacaoAberto(false);
+    setMotivoReclassificacao('');
+    setErroReclassificacao(null);
+  };
 
   const handleCopiarSha = async () => {
     try {
@@ -184,6 +242,88 @@ export function SceneDetailsPanel({
           Comparar no Swipe
         </button>
       </div>
+
+      {podeReclassificar && (
+        <section
+          className="governance-box"
+          aria-label="Classificação de acesso da cena (exclusivo ADMIN)"
+        >
+          <div className="governance-header">
+            <span className="governance-title">
+              Classificação de Acesso da Cena (Governança ADMIN)
+            </span>
+            <span
+              className={`badge-eo ${
+                cena.classificacao === 'ABERTA' ? 'badge-open' : 'badge-restricted'
+              }`}
+            >
+              Atual: {cena.classificacao}
+            </span>
+          </div>
+
+          {!formClassificacaoAberto ? (
+            <button
+              type="button"
+              className="btn-card-action"
+              onClick={() => {
+                setErroReclassificacao(null);
+                setFormClassificacaoAberto(true);
+              }}
+            >
+              Reclassificar Cena ({cena.classificacao} → {novaClassificacaoAlvo})
+            </button>
+          ) : (
+            <form className="governance-form" onSubmit={handleConfirmarReclassificacao}>
+              <div className="inline-alert inline-alert-amber">
+                Esta alteração será gravada na auditoria e gerará alerta de segurança ETIR
+                (<code>TROCA_CLASSIFICACAO</code>).
+              </div>
+
+              <div className="filter-group">
+                <label htmlFor={`motivo-reclass-${cena.id}`} className="filter-label">
+                  Motivo obrigatório da reclassificação *
+                </label>
+                <textarea
+                  id={`motivo-reclass-${cena.id}`}
+                  className="eo-textarea"
+                  rows={2}
+                  placeholder="Ex.: Reavaliação de sigilo operacional conforme parecer técnico do COPE..."
+                  value={motivoReclassificacao}
+                  onChange={(e) => setMotivoReclassificacao(e.target.value)}
+                  required
+                />
+              </div>
+
+              {erroReclassificacao && (
+                <div className="inline-alert inline-alert-error" role="alert">
+                  {erroReclassificacao}
+                </div>
+              )}
+
+              <div className="governance-actions">
+                <button
+                  type="submit"
+                  className="btn-primary-compact"
+                  disabled={motivoReclassificacao.trim().length < 10}
+                >
+                  Confirmar Reclassificação
+                </button>
+                <button
+                  type="button"
+                  className="btn-card-action"
+                  onClick={() => {
+                    setFormClassificacaoAberto(false);
+                    setMotivoReclassificacao('');
+                    setErroReclassificacao(null);
+                  }}
+                >
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
     </aside>
   );
 }

@@ -1,7 +1,7 @@
 import type { StatusConta, Usuario } from '../types/models';
 import { LABEL_PERFIL } from '../utils/scenePreview';
 
-export type AbaPrincipal = 'CATALOGO' | 'MEUS_PEDIDOS';
+export type AbaPrincipal = 'CATALOGO' | 'MEUS_PEDIDOS' | 'FILA_COPE';
 
 interface TopBarProps {
   usuarios: Usuario[];
@@ -12,6 +12,8 @@ interface TopBarProps {
   abaAtiva: AbaPrincipal;
   onTrocarAba: (aba: AbaPrincipal) => void;
   totalPedidosVisiveis: number;
+  podeAcessarFilaCope: boolean;
+  totalPendentesFilaCope: number;
 }
 
 function classeStatusConta(status: StatusConta): string {
@@ -34,8 +36,15 @@ export function TopBar({
   abaAtiva,
   onTrocarAba,
   totalPedidosVisiveis,
+  podeAcessarFilaCope,
+  totalPendentesFilaCope,
 }: TopBarProps) {
-  const abasFuturas = ['Fila COPE', 'Console ADMIN'];
+  const rotuloModulo =
+    abaAtiva === 'CATALOGO'
+      ? 'Módulo A & C · Catálogo e Entregas'
+      : abaAtiva === 'MEUS_PEDIDOS'
+        ? 'Módulo B · Meus Pedidos (STAPI)'
+        : 'Módulo D · Fila do Engenheiro COPE';
 
   return (
     <header className="topbar">
@@ -60,11 +69,7 @@ export function TopBar({
           <div>
             <div className="brand-title-row">
               <h1 className="brand-title">Geoportal do COPE</h1>
-              <span className="brand-module-pill">
-                {abaAtiva === 'CATALOGO'
-                  ? 'Módulo A & C · Catálogo e Entregas'
-                  : 'Módulo B · Meus Pedidos (STAPI)'}
-              </span>
+              <span className="brand-module-pill">{rotuloModulo}</span>
             </div>
             <p className="brand-subtitle">
               Acervo STAC 1.0.0 · {totalCenasVisiveis} cena(s) visível(is) · {totalPedidosVisiveis}{' '}
@@ -93,18 +98,34 @@ export function TopBar({
             <span className="nav-count-pill">{totalPedidosVisiveis}</span>
           </button>
 
-          {abasFuturas.map((nome) => (
+          {podeAcessarFilaCope && (
             <button
-              key={nome}
               type="button"
-              className="nav-tab nav-tab-disabled"
-              disabled
-              title="Disponível nas próximas etapas do protótipo"
+              className={`nav-tab ${abaAtiva === 'FILA_COPE' ? 'nav-tab-active' : ''}`}
+              aria-current={abaAtiva === 'FILA_COPE' ? 'page' : undefined}
+              onClick={() => onTrocarAba('FILA_COPE')}
+              title="Triagem, priorização concorrente, liberações e ingestão simulada"
             >
-              <span>{nome}</span>
-              <span className="soon-pill">Em breve</span>
+              <span>Fila COPE</span>
+              <span
+                className={`nav-count-pill ${
+                  totalPendentesFilaCope > 0 ? 'nav-count-pill-alert' : ''
+                }`}
+              >
+                {totalPendentesFilaCope}
+              </span>
             </button>
-          ))}
+          )}
+
+          <button
+            type="button"
+            className="nav-tab nav-tab-disabled"
+            disabled
+            title="Disponível na Etapa 5 do protótipo"
+          >
+            <span>Console ADMIN</span>
+            <span className="soon-pill">Em breve</span>
+          </button>
         </nav>
       </div>
 

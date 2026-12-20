@@ -1990,3 +1990,391 @@ button:focus-visible {
     max-height: 55%;
   }
 }
+
+/* Etapa 4 — Módulo D (Fila do Engenheiro COPE) e Governança ADMIN */
+.nav-count-pill-alert {
+  background: var(--amber-soft);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.governance-box {
+  background: rgba(245, 158, 11, 0.06);
+  border: 1px dashed rgba(245, 158, 11, 0.55);
+  border-radius: 8px;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.governance-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+}
+
+.governance-title {
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: #fde68a;
+}
+
+.governance-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.governance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.modal-footer-inline {
+  margin: 0.25rem -1.05rem -0.95rem;
+}
+
+.cope-workspace {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1.05rem 1.2rem 2rem;
+}
+
+.cope-container {
+  max-width: 1360px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.cope-header-note {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.cope-fail-closed-card {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  font-size: 0.84rem;
+}
+
+.cope-fail-closed-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.kpi-inline-meta {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.cope-filters-panel {
+  padding: 0.8rem;
+  border-radius: 10px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.cope-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.55rem 0.65rem;
+}
+
+.cope-search-col {
+  grid-column: span 2;
+}
+
+.cope-filters-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.cope-queue-grid {
+  display: grid;
+  grid-template-columns: minmax(340px, 0.88fr) minmax(0, 1.12fr);
+  gap: 0.9rem;
+  align-items: start;
+}
+
+.cope-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.58rem;
+}
+
+.cope-queue-item {
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 0.72rem 0.78rem;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cope-queue-item:hover {
+  border-color: rgba(148, 163, 184, 0.45);
+  background: var(--bg-card);
+}
+
+.cope-queue-item-active {
+  border-color: var(--cyan);
+  background: rgba(56, 189, 248, 0.11);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.3);
+}
+
+.cope-queue-item-silent {
+  border-left: 3px solid var(--amber);
+}
+
+.cope-item-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.cope-item-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.cope-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.4rem;
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+}
+
+.cope-item-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.1rem;
+}
+
+.cope-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.cope-section-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  padding: 0.88rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cope-section-danger {
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.cope-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.75rem;
+}
+
+.cope-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.cope-scene-summary-box {
+  background: var(--bg-card);
+  border: 1px dashed rgba(245, 158, 11, 0.55);
+  border-radius: 8px;
+  padding: 0.68rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.34rem;
+}
+
+.cope-scene-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.cope-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cope-checkbox-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.cope-acervo-option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+}
+
+.cope-acervo-radio {
+  flex: 1;
+  min-width: 0;
+}
+
+.decision-context-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.decision-sensors-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.55rem;
+}
+
+.decision-sensor-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.decision-sensor-recommended {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.5);
+}
+
+.decision-sensor-parecer {
+  margin: 0;
+  font-size: 0.72rem;
+  line-height: 1.38;
+  color: var(--text-secondary);
+}
+
+.cope-assign-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.55rem;
+}
+
+.cope-assign-select {
+  flex: 1;
+  min-width: 240px;
+}
+
+.cope-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: flex-end;
+}
+
+.btn-danger-outline {
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  border-radius: 7px;
+  padding: 0.45rem 0.75rem;
+  cursor: pointer;
+}
+
+.btn-danger-outline:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fef2f2;
+}
+
+.btn-danger-outline:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cope-history-list {
+  gap: 0.45rem;
+}
+
+.cope-history-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 0.5rem 0.62rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  font-size: 0.74rem;
+}
+
+@media (max-width: 1080px) {
+  .cope-queue-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cope-filters-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cope-search-col {
+    grid-column: span 2;
+  }
+
+  .decision-sensors-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .cope-filters-grid,
+  .decision-context-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cope-search-col {
+    grid-column: span 1;
+  }
+}
