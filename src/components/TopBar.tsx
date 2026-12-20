@@ -1,0 +1,128 @@
+import type { StatusConta, Usuario } from '../types/models';
+import { LABEL_PERFIL } from '../utils/scenePreview';
+
+interface TopBarProps {
+  usuarios: Usuario[];
+  usuarioAtual: Usuario | null;
+  onTrocarUsuario: (usuarioId: string) => void;
+  onResetarDemo: () => void;
+  totalCenasVisiveis: number;
+}
+
+function classeStatusConta(status: StatusConta): string {
+  switch (status) {
+    case 'ATIVA':
+      return 'status-pill status-pill-ativa';
+    case 'INATIVA':
+      return 'status-pill status-pill-inativa';
+    case 'BLOQUEADA':
+      return 'status-pill status-pill-bloqueada';
+  }
+}
+
+export function TopBar({
+  usuarios,
+  usuarioAtual,
+  onTrocarUsuario,
+  onResetarDemo,
+  totalCenasVisiveis,
+}: TopBarProps) {
+  const abasFuturas = ['Meus Pedidos', 'Fila COPE', 'Console ADMIN'];
+
+  return (
+    <header className="topbar">
+      <div className="topbar-left">
+        <div className="brand-block">
+          <div className="brand-orbit" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="4.5" stroke="#38bdf8" strokeWidth="1.6" />
+              <ellipse
+                cx="12"
+                cy="12"
+                rx="10"
+                ry="4.2"
+                transform="rotate(-24 12 12)"
+                stroke="#38bdf8"
+                strokeWidth="1.3"
+                strokeDasharray="2.5 2"
+              />
+              <circle cx="19.5" cy="8.5" r="1.6" fill="#22d3ee" />
+            </svg>
+          </div>
+          <div>
+            <div className="brand-title-row">
+              <h1 className="brand-title">Geoportal do COPE</h1>
+              <span className="brand-module-pill">Módulo A · Catálogo Unificado</span>
+            </div>
+            <p className="brand-subtitle">
+              Acervo STAC 1.0.0 · {totalCenasVisiveis} cena(s) visível(is) neste escopo
+            </p>
+          </div>
+        </div>
+
+        <nav className="topbar-nav" aria-label="Navegação principal do Geoportal">
+          <button
+            type="button"
+            className="nav-tab nav-tab-active"
+            aria-current="page"
+          >
+            Catálogo &amp; Mapa
+          </button>
+
+          {abasFuturas.map((nome) => (
+            <button
+              key={nome}
+              type="button"
+              className="nav-tab nav-tab-disabled"
+              disabled
+              title="Disponível nas próximas etapas do protótipo"
+            >
+              <span>{nome}</span>
+              <span className="soon-pill">Em breve</span>
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      <div className="topbar-right">
+        <div className="user-switcher">
+          <label htmlFor="seletor-usuario-rapido" className="user-switcher-label">
+            Sessão ativa
+          </label>
+          <div className="user-switcher-controls">
+            <select
+              id="seletor-usuario-rapido"
+              aria-label="Alternar usuário ativo"
+              className="user-select"
+              value={usuarioAtual?.id ?? ''}
+              onChange={(e) => onTrocarUsuario(e.target.value)}
+            >
+              {usuarios.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.nome} [{LABEL_PERFIL[u.perfil]} · {u.status_conta}]
+                </option>
+              ))}
+            </select>
+            {usuarioAtual && (
+              <span
+                className={classeStatusConta(usuarioAtual.status_conta)}
+                title={`Status da conta: ${usuarioAtual.status_conta} | Escopo: ${usuarioAtual.escopo_descoberta_restrita}`}
+              >
+                {usuarioAtual.status_conta}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          className="btn-reset-demo"
+          onClick={onResetarDemo}
+          title="Restaurar dados iniciais simulados (seed.ts)"
+        >
+          Resetar Demo
+        </button>
+      </div>
+    </header>
+  );
+}
