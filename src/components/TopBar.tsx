@@ -1,7 +1,11 @@
 import type { StatusConta, Usuario } from '../types/models';
 import { LABEL_PERFIL } from '../utils/scenePreview';
 
-export type AbaPrincipal = 'CATALOGO' | 'MEUS_PEDIDOS' | 'FILA_COPE';
+export type AbaPrincipal =
+  | 'CATALOGO'
+  | 'MEUS_PEDIDOS'
+  | 'FILA_COPE'
+  | 'CONSOLE_ADMIN';
 
 interface TopBarProps {
   usuarios: Usuario[];
@@ -14,6 +18,10 @@ interface TopBarProps {
   totalPedidosVisiveis: number;
   podeAcessarFilaCope: boolean;
   totalPendentesFilaCope: number;
+  podeAcessarConsoleAdmin: boolean;
+  totalAlertasAtivosAdmin: number;
+  totalAlertasCriticosAdmin: number;
+  resumoAlertasAdmin?: string;
 }
 
 function classeStatusConta(status: StatusConta): string {
@@ -38,13 +46,19 @@ export function TopBar({
   totalPedidosVisiveis,
   podeAcessarFilaCope,
   totalPendentesFilaCope,
+  podeAcessarConsoleAdmin,
+  totalAlertasAtivosAdmin,
+  totalAlertasCriticosAdmin,
+  resumoAlertasAdmin,
 }: TopBarProps) {
   const rotuloModulo =
     abaAtiva === 'CATALOGO'
       ? 'Módulo A & C · Catálogo e Entregas'
       : abaAtiva === 'MEUS_PEDIDOS'
         ? 'Módulo B · Meus Pedidos (STAPI)'
-        : 'Módulo D · Fila do Engenheiro COPE';
+        : abaAtiva === 'FILA_COPE'
+          ? 'Módulo D · Fila do Engenheiro COPE'
+          : 'Módulo E · Console ADMIN & Governança ETIR';
 
   return (
     <header className="topbar">
@@ -117,15 +131,36 @@ export function TopBar({
             </button>
           )}
 
-          <button
-            type="button"
-            className="nav-tab nav-tab-disabled"
-            disabled
-            title="Disponível na Etapa 5 do protótipo"
-          >
-            <span>Console ADMIN</span>
-            <span className="soon-pill">Em breve</span>
-          </button>
+          {podeAcessarConsoleAdmin && (
+            <button
+              type="button"
+              className={`nav-tab ${abaAtiva === 'CONSOLE_ADMIN' ? 'nav-tab-active' : ''}`}
+              aria-current={abaAtiva === 'CONSOLE_ADMIN' ? 'page' : undefined}
+              onClick={() => onTrocarAba('CONSOLE_ADMIN')}
+              title={
+                resumoAlertasAdmin ??
+                'Higiene de contas, sistemas espaciais, auditoria ETIR e health check'
+              }
+            >
+              <span>Console ADMIN</span>
+              {totalAlertasAtivosAdmin > 0 && (
+                <span
+                  className={`nav-count-pill ${
+                    totalAlertasCriticosAdmin > 0
+                      ? 'nav-count-pill-critical'
+                      : 'nav-count-pill-alert'
+                  }`}
+                  title={resumoAlertasAdmin}
+                  aria-label={resumoAlertasAdmin}
+                >
+                  {totalAlertasCriticosAdmin > 0 && (
+                    <span className="nav-critical-dot" aria-hidden="true" />
+                  )}
+                  {totalAlertasAtivosAdmin}
+                </span>
+              )}
+            </button>
+          )}
         </nav>
       </div>
 

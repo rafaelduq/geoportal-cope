@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Polygon } from 'geojson';
 import {
+  AdminConsoleView,
+  type DadosFormularioSistemaAdmin,
+  type DadosFormularioUsuarioAdmin,
+} from './components/AdminConsoleView';
+import {
   CatalogMap,
   type AlertaSombraMapa,
   type AoiAtiva,
@@ -25,12 +30,16 @@ import { SceneDetailsPanel } from './components/SceneDetailsPanel';
 import type { DadosIngestaoSimulada } from './components/SimulatedIngestionModal';
 import { TopBar, type AbaPrincipal } from './components/TopBar';
 import {
+  avaliarHigieneContas,
   estaContaAtiva,
   filtrarCenasVisiveis,
+  podeAcessarAuditoriaETIR,
   podeAcessarCenaCompleta,
   podeBaixarCena,
   podeExecutarAcao,
+  podeGerenciarContas,
   podeGerenciarPedidos,
+  podeGerenciarSistemas,
   podeRecortarCena,
   podeSincronizarCenaNoMapa,
   podeUsarFtpCena,
@@ -54,6 +63,7 @@ import {
   type PedidoImageamento,
   type PrioridadePedido,
   type RegistroEntrega,
+  type SistemaEspacial,
   type TipoRecursoAuditoria,
   type Usuario,
 } from './types/models';
@@ -72,6 +82,10 @@ import {
   avaliarPicoExtracaoUsuario,
   LABEL_MODAL_ENTREGA,
 } from './utils/deliveryCalculations';
+import {
+  construirPacoteIncidenteETIR,
+  type ContextoEnriquecidoIncidenteETIR,
+} from './utils/etirPackage';
 import {
   aoiIntersectaCena,
   criarEnvelopeSombraAproximado,
@@ -289,6 +303,55 @@ export function App() {
     [estado.pedidos]
   );
 
+  const podeAcessarConsoleAdmin = useMemo(
+    () =>
+      Boolean(
+        usuarioAtual &&
+          estaContaAtiva(usuarioAtual) &&
+          podeGerenciarContas(usuarioAtual) &&
+          podeGerenciarSistemas(usuarioAtual) &&
+          podeAcessarAuditoriaETIR(usuarioAtual)
+      ),
+    [usuarioAtual]
+  );
+
+  const relatorioHigieneAdmin = useMemo(
+    () => avaliarHigieneContas(estado.usuarios),
+    [estado.usuarios]
+  );
+
+  const alertasEtirAbertos = useMemo(
+    () => estado.alertas.filter((a) => !a.resolvido),
+    [estado.alertas]
+  );
+
+  const totalAlertasCriticosAdmin = useMemo(
+    () => alertasEtirAbertos.filter((a) => a.severidade === 'CRITICA').length,
+    [alertasEtirAbertos]
+  );
+
+  const totalAchadosHigieneAtivos =
+    (relatorioHigieneAdmin.excessoAdmins ? 1 : 0) +
+    relatorioHigieneAdmin.inativasAindaHabilitadas.length;
+
+  const totalAlertasAtivosAdmin =
+    alertasEtirAbertos.length + totalAchadosHigieneAtivos;
+
+  const resumoAlertasAdmin =
+    totalAlertasAtivosAdmin > 0
+      ? `Alertas ETIR abertos: ${alertasEtirAbertos.length} (${totalAlertasCriticosAdmin} crítico(s)) · Achados de higiene de contas: ${totalAchadosHigieneAtivos}`
+      : 'Nenhum alerta ETIR aberto ou pendência de higiene de contas';
+
+  // Se o sistema filtrado no Catálogo for removido no Console ADMIN, restaura para TODOS
+  useEffect(() => {
+    if (
+      filtros.sistemaId !== 'TODOS' &&
+      !estado.sistemas.some((s) => s.id === filtros.sistemaId)
+    ) {
+      setFiltros((prev) => ({ ...prev, sistemaId: 'TODOS' }));
+    }
+  }, [estado.sistemas, filtros.sistemaId]);
+
   const pedidosLiberacaoPorCenaId = useMemo(() => {
     const mapa: Record<string, string> = {};
     if (!usuarioAtual) return mapa;
@@ -417,6 +480,20 @@ export function App() {
           return;
         }
       }
+      if (novaAba === 'CONSOLE_ADMIN') {
+        const decisao = podeExecutarAcao(usuarioAtual, 'ACESSAR_AUDITORIA_ETIR');
+        if (!decisao.permitido) {
+          registrarNegacaoPermissao({
+            ator: usuarioAtual,
+            acaoLog: 'ACESSO_CONSOLE_ADMIN_NEGADO',
+            recursoTipo: 'SEGURANCA',
+            recursoId: 'console-admin',
+            decisao,
+            tituloToast: 'Acesso negado ao Console ADMIN',
+          });
+          return;
+        }
+      }
       setAbaAtiva(novaAba);
     },
     [usuarioAtual, registrarNegacaoPermissao]
@@ -428,6 +505,19 @@ export function App() {
       abaAtiva === 'FILA_COPE' && !podeGerenciarPedidos(proximoUsuario);
     const decisaoFilaNaTroca = bloqueioFilaNaTroca
       ? podeExecutarAcao(proximoUsuario, 'GERENCIAR_PEDIDOS')
+      : null;
+
+    const proximoPodeAdmin = Boolean(
+      proximoUsuario &&
+        estaContaAtiva(proximoUsuario) &&
+        podeGerenciarContas(proximoUsuario) &&
+        podeGerenciarSistemas(proximoUsuario) &&
+        podeAcessarAuditoriaETIR(proximoUsuario)
+    );
+    const bloqueioAdminNaTroca =
+      abaAtiva === 'CONSOLE_ADMIN' && !proximoPodeAdmin;
+    const decisaoAdminNaTroca = bloqueioAdminNaTroca
+      ? podeExecutarAcao(proximoUsuario, 'ACESSAR_AUDITORIA_ETIR')
       : null;
 
     const res = storageRepository.atualizarEstado((atual) => {
@@ -464,6 +554,33 @@ export function App() {
         }).estado;
       }
 
+      if (bloqueioAdminNaTroca && decisaoAdminNaTroca) {
+        const atorId = proximoUsuario?.id ?? 'sessao-ausente';
+        const atorNome = proximoUsuario?.nome ?? 'Sessão inválida';
+        const atorPerfil = proximoUsuario?.perfil ?? 'SOLICITANTE';
+
+        const { estado: comLog, log } = anexarLog(comSessao, {
+          usuario_id: atorId,
+          usuario_nome: atorNome,
+          usuario_perfil: atorPerfil,
+          acao: 'ACESSO_CONSOLE_ADMIN_FORA_ESCOPO',
+          recurso_tipo: 'SEGURANCA',
+          recurso_id: 'console-admin',
+          resultado: 'NEGADO',
+          detalhes: `Troca de sessão com aba Console ADMIN aberta bloqueada em modo fail-closed. Ator: ${atorNome} (${atorId} · ${atorPerfil}). Motivo: ${decisaoAdminNaTroca.motivo}`,
+        });
+
+        return anexarAlerta(comLog, {
+          tipo: decisaoAdminNaTroca.tipo_alerta ?? 'ACESSO_FORA_ESCOPO',
+          severidade: 'ALTA',
+          ator_id: atorId,
+          ator_nome: atorNome,
+          recurso_id: 'console-admin',
+          resumo: `Acesso fora de escopo ao Console ADMIN após troca de sessão (${atorNome}): ${decisaoAdminNaTroca.motivo}`,
+          log_ids_relacionados: [log.id],
+        }).estado;
+      }
+
       return comSessao;
     });
 
@@ -484,7 +601,13 @@ export function App() {
       setFiltros((prev) => ({ ...prev, classificacao: 'TODAS' }));
     }
 
-    if (bloqueioFilaNaTroca && proximoUsuario) {
+    if (bloqueioAdminNaTroca && proximoUsuario) {
+      mostrarToast({
+        tipo: 'erro',
+        titulo: 'Console ADMIN bloqueado (fail-closed)',
+        mensagem: `${proximoUsuario.nome} não possui permissão ativa para operar o Console ADMIN. Evento registrado na auditoria ETIR.`,
+      });
+    } else if (bloqueioFilaNaTroca && proximoUsuario) {
       mostrarToast({
         tipo: 'erro',
         titulo: 'Fila COPE bloqueada (fail-closed)',
@@ -2573,6 +2696,946 @@ export function App() {
     [cenasOriginaisPorId, usuarioAtual, registrarNegacaoPermissao, mostrarToast]
   );
 
+  const handleSalvarUsuarioAdmin = useCallback(
+    (
+      dados: DadosFormularioUsuarioAdmin,
+      usuarioEditandoId?: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'GESTAO_CONTA_NEGADA',
+          recursoTipo: 'CONTA',
+          recursoId: usuarioEditandoId ?? 'nova-conta',
+          decisao,
+          tituloToast: 'Gestão de contas não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const nomeLimpo = dados.nome.trim();
+      const emailLimpo = dados.email.trim().toLowerCase();
+      const orgaoLimpo = dados.orgao.trim();
+
+      if (nomeLimpo.length < 3) {
+        return { ok: false, erro: 'Informe o nome completo (mínimo de 3 caracteres).' };
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLimpo)) {
+        return { ok: false, erro: 'Informe um e-mail institucional válido.' };
+      }
+      if (orgaoLimpo.length < 2) {
+        return { ok: false, erro: 'Informe o órgão ou unidade do usuário.' };
+      }
+      if (!Number.isFinite(Date.parse(dados.ultimo_acesso_em))) {
+        return { ok: false, erro: 'Data de último acesso inválida.' };
+      }
+
+      let erroNegocio: string | null = null;
+      let gerouBloqueio = false;
+      const cenasAutorizadasUnicas = Array.from(
+        new Set(dados.cenas_restritas_autorizadas_ids)
+      );
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const emailDuplicado = atual.usuarios.some(
+          (u) =>
+            u.email.toLowerCase() === emailLimpo && u.id !== usuarioEditandoId
+        );
+        if (emailDuplicado) {
+          erroNegocio = `Já existe uma conta cadastrada com o e-mail ${emailLimpo}.`;
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+
+        if (!usuarioEditandoId) {
+          const novoUsuario: Usuario = {
+            id: gerarId('usr'),
+            nome: nomeLimpo,
+            email: emailLimpo,
+            orgao: orgaoLimpo,
+            perfil: dados.perfil,
+            status_conta: dados.status_conta,
+            escopo_descoberta_restrita: dados.escopo_descoberta_restrita,
+            cenas_restritas_autorizadas_ids: cenasAutorizadasUnicas,
+            ultimo_acesso_em: dados.ultimo_acesso_em,
+            criado_em: agoraIso,
+          };
+
+          const comUsuario: EstadoAplicacao = {
+            ...atual,
+            usuarios: [novoUsuario, ...atual.usuarios],
+          };
+
+          const { estado: comLog, log } = anexarLog(comUsuario, {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'USUARIO_CRIADO',
+            recurso_tipo: 'CONTA',
+            recurso_id: novoUsuario.id,
+            resultado: 'SUCESSO',
+            detalhes: `Conta criada: ${novoUsuario.nome} (${novoUsuario.email}) · Perfil: ${novoUsuario.perfil} · Status: ${novoUsuario.status_conta} · Escopo: ${novoUsuario.escopo_descoberta_restrita}.`,
+          });
+
+          if (novoUsuario.status_conta === 'BLOQUEADA') {
+            gerouBloqueio = true;
+            return anexarAlerta(comLog, {
+              tipo: 'BLOQUEIO_CONTA',
+              severidade: 'ALTA',
+              ator_id: usuarioAtual.id,
+              ator_nome: usuarioAtual.nome,
+              recurso_id: novoUsuario.id,
+              resumo: `Conta ${novoUsuario.nome} (${novoUsuario.id}) criada diretamente com status BLOQUEADA por ${usuarioAtual.nome}.`,
+              log_ids_relacionados: [log.id],
+            }).estado;
+          }
+
+          return comLog;
+        }
+
+        const idx = atual.usuarios.findIndex((u) => u.id === usuarioEditandoId);
+        if (idx === -1) {
+          erroNegocio = 'Usuário não encontrado para edição.';
+          return atual;
+        }
+        const anterior = atual.usuarios[idx];
+
+        if (
+          anterior.id === usuarioAtual.id &&
+          (dados.status_conta !== 'ATIVA' || dados.perfil !== 'ADMIN')
+        ) {
+          erroNegocio =
+            'Por segurança operacional, não é permitido bloquear, inativar ou rebaixar a própria sessão ADMIN ativa.';
+          return atual;
+        }
+
+        const estavaAdminAtivo =
+          anterior.perfil === 'ADMIN' && anterior.status_conta === 'ATIVA';
+        const continuaraAdminAtivo =
+          dados.perfil === 'ADMIN' && dados.status_conta === 'ATIVA';
+
+        if (estavaAdminAtivo && !continuaraAdminAtivo) {
+          const adminsRestantes = atual.usuarios.filter(
+            (u) =>
+              u.id !== anterior.id &&
+              u.perfil === 'ADMIN' &&
+              u.status_conta === 'ATIVA'
+          ).length;
+          if (adminsRestantes < 1) {
+            erroNegocio =
+              'Operação bloqueada: é necessário manter pelo menos 1 conta ADMIN ativa.';
+            return atual;
+          }
+        }
+
+        const atualizado: Usuario = {
+          ...anterior,
+          nome: nomeLimpo,
+          email: emailLimpo,
+          orgao: orgaoLimpo,
+          perfil: dados.perfil,
+          status_conta: dados.status_conta,
+          escopo_descoberta_restrita: dados.escopo_descoberta_restrita,
+          ultimo_acesso_em: dados.ultimo_acesso_em,
+          cenas_restritas_autorizadas_ids: cenasAutorizadasUnicas,
+        };
+
+        const usuariosAtualizados = [...atual.usuarios];
+        usuariosAtualizados[idx] = atualizado;
+
+        const { estado: comLog, log } = anexarLog(
+          { ...atual, usuarios: usuariosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'USUARIO_ATUALIZADO',
+            recurso_tipo: 'CONTA',
+            recurso_id: atualizado.id,
+            resultado: 'SUCESSO',
+            detalhes: `Conta atualizada: ${atualizado.nome} (${atualizado.id}). Perfil: ${anterior.perfil} → ${atualizado.perfil} · Status: ${anterior.status_conta} → ${atualizado.status_conta} · Escopo: ${atualizado.escopo_descoberta_restrita} · Cenas liberadas: ${atualizado.cenas_restritas_autorizadas_ids.length}.`,
+          }
+        );
+
+        if (
+          anterior.status_conta !== 'BLOQUEADA' &&
+          atualizado.status_conta === 'BLOQUEADA'
+        ) {
+          gerouBloqueio = true;
+          return anexarAlerta(comLog, {
+            tipo: 'BLOQUEIO_CONTA',
+            severidade: 'ALTA',
+            ator_id: usuarioAtual.id,
+            ator_nome: usuarioAtual.nome,
+            recurso_id: atualizado.id,
+            resumo: `Conta ${atualizado.nome} (${atualizado.id}) alterada para BLOQUEADA por ${usuarioAtual.nome}.`,
+            log_ids_relacionados: [log.id],
+          }).estado;
+        }
+
+        return comLog;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: gerouBloqueio ? 'info' : 'sucesso',
+        titulo: usuarioEditandoId ? 'Usuário atualizado' : 'Usuário criado',
+        mensagem: gerouBloqueio
+          ? `Conta salva como BLOQUEADA com log e alerta ETIR (BLOQUEIO_CONTA) registrados.`
+          : `Registro de "${nomeLimpo}" persistido no armazenamento local e auditado.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleBloquearContaImediato = useCallback(
+    (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'BLOQUEIO_CONTA_NEGADO',
+          recursoTipo: 'CONTA',
+          recursoId: usuarioAlvoId,
+          decisao,
+          tituloToast: 'Bloqueio de conta não autorizado',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let nomeAlvo = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.usuarios.findIndex((u) => u.id === usuarioAlvoId);
+        if (idx === -1) {
+          erroNegocio = 'Usuário não encontrado.';
+          return atual;
+        }
+        const alvo = atual.usuarios[idx];
+        if (alvo.id === usuarioAtual.id) {
+          erroNegocio = 'Não é possível bloquear a própria sessão ativa.';
+          return atual;
+        }
+        if (alvo.perfil === 'ADMIN' && alvo.status_conta === 'ATIVA') {
+          const adminsRestantes = atual.usuarios.filter(
+            (u) =>
+              u.id !== alvo.id &&
+              u.perfil === 'ADMIN' &&
+              u.status_conta === 'ATIVA'
+          ).length;
+          if (adminsRestantes < 1) {
+            erroNegocio =
+              'Operação bloqueada: é necessário manter pelo menos 1 conta ADMIN ativa.';
+            return atual;
+          }
+        }
+        if (alvo.status_conta === 'BLOQUEADA') {
+          erroNegocio = 'Esta conta já está bloqueada.';
+          return atual;
+        }
+
+        nomeAlvo = alvo.nome;
+        const usuariosAtualizados = [...atual.usuarios];
+        usuariosAtualizados[idx] = { ...alvo, status_conta: 'BLOQUEADA' };
+
+        const { estado: comLog, log } = anexarLog(
+          { ...atual, usuarios: usuariosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'BLOQUEIO_IMEDIATO_CONTA',
+            recurso_tipo: 'CONTA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Bloqueio imediato aplicado em ${alvo.nome} (${alvo.id} · ${alvo.perfil}). Status anterior: ${alvo.status_conta}. Executado por ${usuarioAtual.nome}.`,
+          }
+        );
+
+        return anexarAlerta(comLog, {
+          tipo: 'BLOQUEIO_CONTA',
+          severidade: 'ALTA',
+          ator_id: usuarioAtual.id,
+          ator_nome: usuarioAtual.nome,
+          recurso_id: alvo.id,
+          resumo: `Bloqueio imediato da conta ${alvo.nome} (${alvo.id}, antes ${alvo.status_conta}) executado por ${usuarioAtual.nome}.`,
+          log_ids_relacionados: [log.id],
+        }).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'info',
+        titulo: 'Conta bloqueada imediatamente',
+        mensagem: `${nomeAlvo} foi bloqueada com log e alerta ETIR (BLOQUEIO_CONTA) registrados.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleInativarContaAdmin = useCallback(
+    (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'INATIVACAO_CONTA_NEGADA',
+          recursoTipo: 'CONTA',
+          recursoId: usuarioAlvoId,
+          decisao,
+          tituloToast: 'Inativação de conta não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let nomeAlvo = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.usuarios.findIndex((u) => u.id === usuarioAlvoId);
+        if (idx === -1) {
+          erroNegocio = 'Usuário não encontrado.';
+          return atual;
+        }
+        const alvo = atual.usuarios[idx];
+        if (alvo.id === usuarioAtual.id) {
+          erroNegocio = 'Não é possível inativar a própria sessão ativa.';
+          return atual;
+        }
+        if (alvo.perfil === 'ADMIN' && alvo.status_conta === 'ATIVA') {
+          const adminsRestantes = atual.usuarios.filter(
+            (u) =>
+              u.id !== alvo.id &&
+              u.perfil === 'ADMIN' &&
+              u.status_conta === 'ATIVA'
+          ).length;
+          if (adminsRestantes < 1) {
+            erroNegocio =
+              'Operação bloqueada: é necessário manter pelo menos 1 conta ADMIN ativa.';
+            return atual;
+          }
+        }
+        if (alvo.status_conta === 'INATIVA') {
+          erroNegocio = 'Esta conta já está inativa.';
+          return atual;
+        }
+
+        nomeAlvo = alvo.nome;
+        const usuariosAtualizados = [...atual.usuarios];
+        usuariosAtualizados[idx] = { ...alvo, status_conta: 'INATIVA' };
+
+        return anexarLog(
+          { ...atual, usuarios: usuariosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'INATIVACAO_CONTA',
+            recurso_tipo: 'CONTA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Conta ${alvo.nome} (${alvo.id} · ${alvo.perfil}) marcada como INATIVA por ${usuarioAtual.nome}. Status anterior: ${alvo.status_conta}.`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: 'Conta inativada',
+        mensagem: `${nomeAlvo} foi marcada como INATIVA e auditada.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleReativarContaAuditada = useCallback(
+    (
+      usuarioAlvoId: string,
+      justificativa: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'REATIVACAO_CONTA_NEGADA',
+          recursoTipo: 'CONTA',
+          recursoId: usuarioAlvoId,
+          decisao,
+          tituloToast: 'Reativação não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const motivoLimpo = justificativa.trim();
+      if (motivoLimpo.length < 10) {
+        return {
+          ok: false,
+          erro: 'Informe a justificativa obrigatória para reativação auditada (mínimo de 10 caracteres).',
+        };
+      }
+
+      let erroNegocio: string | null = null;
+      let nomeAlvo = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.usuarios.findIndex((u) => u.id === usuarioAlvoId);
+        if (idx === -1) {
+          erroNegocio = 'Usuário não encontrado.';
+          return atual;
+        }
+        const alvo = atual.usuarios[idx];
+        const agoraIso = new Date().toISOString();
+        nomeAlvo = alvo.nome;
+
+        const usuariosAtualizados = [...atual.usuarios];
+        usuariosAtualizados[idx] = {
+          ...alvo,
+          status_conta: 'ATIVA',
+          ultimo_acesso_em: agoraIso,
+        };
+
+        return anexarLog(
+          { ...atual, usuarios: usuariosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'REATIVACAO_CONTA_AUDITADA',
+            recurso_tipo: 'CONTA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Conta ${alvo.nome} (${alvo.id}) reativada (status anterior: ${alvo.status_conta}) com renovação de ultimo_acesso_em por ${usuarioAtual.nome}. Justificativa: ${motivoLimpo}`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: 'Conta reativada com auditoria',
+        mensagem: `${nomeAlvo} foi reativada e teve a data de último acesso renovada.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleRemoverUsuarioSeguro = useCallback(
+    (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'REMOCAO_CONTA_NEGADA',
+          recursoTipo: 'CONTA',
+          recursoId: usuarioAlvoId,
+          decisao,
+          tituloToast: 'Remoção de conta não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let nomeRemovido = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const alvo = atual.usuarios.find((u) => u.id === usuarioAlvoId);
+        if (!alvo) {
+          erroNegocio = 'Usuário não encontrado.';
+          return atual;
+        }
+        if (alvo.id === usuarioAtual.id) {
+          erroNegocio = 'Não é possível remover a própria sessão ativa.';
+          return atual;
+        }
+        if (alvo.perfil === 'ADMIN' && alvo.status_conta === 'ATIVA') {
+          const adminsRestantes = atual.usuarios.filter(
+            (u) =>
+              u.id !== alvo.id &&
+              u.perfil === 'ADMIN' &&
+              u.status_conta === 'ATIVA'
+          ).length;
+          if (adminsRestantes < 1) {
+            erroNegocio =
+              'Operação bloqueada: é necessário manter pelo menos 1 conta ADMIN ativa.';
+            return atual;
+          }
+        }
+
+        const totalPedidos = atual.pedidos.filter(
+          (p) => p.solicitante_id === alvo.id
+        ).length;
+        const totalEntregas = atual.entregas.filter(
+          (e) => e.usuario_id === alvo.id
+        ).length;
+        if (totalPedidos > 0 || totalEntregas > 0) {
+          erroNegocio = `Remoção segura bloqueada: a conta possui ${totalPedidos} pedido(s) e ${totalEntregas} entrega(s) vinculados. Utilize Bloquear ou Inativar.`;
+          return atual;
+        }
+
+        nomeRemovido = alvo.nome;
+        const usuariosAtualizados = atual.usuarios.filter(
+          (u) => u.id !== alvo.id
+        );
+
+        return anexarLog(
+          { ...atual, usuarios: usuariosAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'USUARIO_REMOVIDO',
+            recurso_tipo: 'CONTA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Conta sem vínculos removida: ${alvo.nome} (${alvo.email} · ${alvo.perfil}).`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'info',
+        titulo: 'Conta removida',
+        mensagem: `${nomeRemovido} foi removida e registrada na auditoria.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleSalvarSistemaEspacial = useCallback(
+    (
+      dados: DadosFormularioSistemaAdmin,
+      sistemaEditandoId?: string
+    ): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'GESTAO_SISTEMA_NEGADA',
+          recursoTipo: 'SISTEMA',
+          recursoId: sistemaEditandoId ?? 'novo-sistema',
+          decisao,
+          tituloToast: 'Gestão de sistemas não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      const nomeLimpo = dados.nome.trim();
+      const siglaLimpa = dados.sigla.trim().toUpperCase();
+      const operadorLimpo = dados.operador.trim();
+      const bandaLimpa = dados.banda_ou_espectro.trim();
+
+      if (nomeLimpo.length < 3) {
+        return { ok: false, erro: 'Informe o nome do sistema (mínimo de 3 caracteres).' };
+      }
+      if (siglaLimpa.length < 2) {
+        return { ok: false, erro: 'Informe uma sigla curta (mínimo de 2 caracteres).' };
+      }
+      if (operadorLimpo.length < 2) {
+        return { ok: false, erro: 'Informe o operador ou fornecedor do sistema.' };
+      }
+      if (bandaLimpa.length < 2) {
+        return { ok: false, erro: 'Informe a banda ou faixa espectral.' };
+      }
+      if (!Number.isFinite(dados.resolucao_m) || dados.resolucao_m <= 0) {
+        return { ok: false, erro: 'A resolução espacial (GSD) deve ser maior que zero.' };
+      }
+
+      let erroNegocio: string | null = null;
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const siglaDuplicada = atual.sistemas.some(
+          (s) =>
+            s.sigla.toUpperCase() === siglaLimpa && s.id !== sistemaEditandoId
+        );
+        if (siglaDuplicada) {
+          erroNegocio = `Já existe um sistema espacial cadastrado com a sigla ${siglaLimpa}.`;
+          return atual;
+        }
+
+        const agoraIso = new Date().toISOString();
+
+        if (!sistemaEditandoId) {
+          const novoSistema: SistemaEspacial = {
+            id: gerarId('sys'),
+            nome: nomeLimpo,
+            sigla: siglaLimpa,
+            tipo_sensor: dados.tipo_sensor,
+            operador: operadorLimpo,
+            resolucao_m: Number(dados.resolucao_m.toFixed(2)),
+            banda_ou_espectro: bandaLimpa,
+            ativo: dados.ativo,
+            criado_por: usuarioAtual.id,
+            criado_em: agoraIso,
+          };
+
+          return anexarLog(
+            { ...atual, sistemas: [...atual.sistemas, novoSistema] },
+            {
+              usuario_id: usuarioAtual.id,
+              usuario_nome: usuarioAtual.nome,
+              usuario_perfil: usuarioAtual.perfil,
+              acao: 'SISTEMA_ESPACIAL_CRIADO',
+              recurso_tipo: 'SISTEMA',
+              recurso_id: novoSistema.id,
+              resultado: 'SUCESSO',
+              detalhes: `Sistema cadastrado: ${novoSistema.sigla} — ${novoSistema.nome} (${novoSistema.tipo_sensor}, GSD ${novoSistema.resolucao_m} m, ${novoSistema.ativo ? 'ATIVO' : 'INATIVO'}).`,
+            }
+          ).estado;
+        }
+
+        const idx = atual.sistemas.findIndex((s) => s.id === sistemaEditandoId);
+        if (idx === -1) {
+          erroNegocio = 'Sistema espacial não encontrado.';
+          return atual;
+        }
+        const anterior = atual.sistemas[idx];
+        const atualizado: SistemaEspacial = {
+          ...anterior,
+          nome: nomeLimpo,
+          sigla: siglaLimpa,
+          tipo_sensor: dados.tipo_sensor,
+          operador: operadorLimpo,
+          resolucao_m: Number(dados.resolucao_m.toFixed(2)),
+          banda_ou_espectro: bandaLimpa,
+          ativo: dados.ativo,
+        };
+
+        const sistemasAtualizados = [...atual.sistemas];
+        sistemasAtualizados[idx] = atualizado;
+
+        return anexarLog(
+          { ...atual, sistemas: sistemasAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'SISTEMA_ESPACIAL_ATUALIZADO',
+            recurso_tipo: 'SISTEMA',
+            recurso_id: atualizado.id,
+            resultado: 'SUCESSO',
+            detalhes: `Sistema atualizado: ${atualizado.sigla} — ${atualizado.nome} (${atualizado.tipo_sensor}, GSD ${atualizado.resolucao_m} m, ${atualizado.ativo ? 'ATIVO' : 'INATIVO'}).`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: sistemaEditandoId
+          ? `Sistema ${siglaLimpa} atualizado`
+          : `Sistema ${siglaLimpa} cadastrado`,
+        mensagem:
+          'Alteração refletida imediatamente nos filtros do Catálogo, no Novo Pedido e na Fila COPE.',
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAlternarStatusSistema = useCallback(
+    (sistemaId: string, novoAtivo: boolean): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'STATUS_SISTEMA_NEGADO',
+          recursoTipo: 'SISTEMA',
+          recursoId: sistemaId,
+          decisao,
+          tituloToast: 'Alteração de sistema não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let siglaSistema = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.sistemas.findIndex((s) => s.id === sistemaId);
+        if (idx === -1) {
+          erroNegocio = 'Sistema espacial não encontrado.';
+          return atual;
+        }
+        const alvo = atual.sistemas[idx];
+        siglaSistema = alvo.sigla;
+        const sistemasAtualizados = [...atual.sistemas];
+        sistemasAtualizados[idx] = { ...alvo, ativo: novoAtivo };
+
+        return anexarLog(
+          { ...atual, sistemas: sistemasAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: novoAtivo
+              ? 'SISTEMA_ESPACIAL_ATIVADO'
+              : 'SISTEMA_ESPACIAL_INATIVADO',
+            recurso_tipo: 'SISTEMA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Sistema ${alvo.sigla} — ${alvo.nome} alterado para ${novoAtivo ? 'ATIVO' : 'INATIVO'}.`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: `Sistema ${siglaSistema} ${novoAtivo ? 'ativado' : 'inativado'}`,
+        mensagem: 'Disponibilidade atualizada imediatamente em todos os módulos.',
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleRemoverSistemaSeguro = useCallback(
+    (sistemaId: string): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'REMOCAO_SISTEMA_NEGADA',
+          recursoTipo: 'SISTEMA',
+          recursoId: sistemaId,
+          decisao,
+          tituloToast: 'Remoção de sistema não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let siglaRemovida = '';
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const alvo = atual.sistemas.find((s) => s.id === sistemaId);
+        if (!alvo) {
+          erroNegocio = 'Sistema espacial não encontrado.';
+          return atual;
+        }
+        const totalCenas = atual.cenas.filter(
+          (c) => c.sistema_id === alvo.id
+        ).length;
+        const totalPedidos = atual.pedidos.filter(
+          (p) => p.sistema_preferencial_id === alvo.id
+        ).length;
+
+        if (totalCenas > 0 || totalPedidos > 0) {
+          erroNegocio = `Remoção segura bloqueada: ${totalCenas} cena(s) STAC e ${totalPedidos} pedido(s) STAPI referenciam ${alvo.sigla}. Utilize Inativar para preservar a rastreabilidade.`;
+          return atual;
+        }
+
+        siglaRemovida = alvo.sigla;
+        const sistemasAtualizados = atual.sistemas.filter(
+          (s) => s.id !== alvo.id
+        );
+
+        return anexarLog(
+          { ...atual, sistemas: sistemasAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: 'SISTEMA_ESPACIAL_REMOVIDO',
+            recurso_tipo: 'SISTEMA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Sistema espacial sem vínculos removido: ${alvo.sigla} — ${alvo.nome} (${alvo.tipo_sensor}).`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'info',
+        titulo: `Sistema ${siglaRemovida} removido`,
+        mensagem: 'Catálogo, Novo Pedido e Fila COPE atualizados imediatamente.',
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleAlternarResolucaoAlertaEtir = useCallback(
+    (alertaId: string, resolvido: boolean): { ok: boolean; erro?: string } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'ACESSAR_AUDITORIA_ETIR');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'RESOLUCAO_ALERTA_ETIR_NEGADA',
+          recursoTipo: 'SEGURANCA',
+          recursoId: alertaId,
+          decisao,
+          tituloToast: 'Ação em alerta ETIR não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const idx = atual.alertas.findIndex((a) => a.id === alertaId);
+        if (idx === -1) {
+          erroNegocio = 'Alerta ETIR não encontrado.';
+          return atual;
+        }
+        const alvo = atual.alertas[idx];
+        const agoraIso = new Date().toISOString();
+        const alertasAtualizados = [...atual.alertas];
+        alertasAtualizados[idx] = {
+          ...alvo,
+          resolvido,
+          resolvido_em: resolvido ? agoraIso : undefined,
+          resolvido_por: resolvido ? usuarioAtual.id : undefined,
+        };
+
+        return anexarLog(
+          { ...atual, alertas: alertasAtualizados },
+          {
+            usuario_id: usuarioAtual.id,
+            usuario_nome: usuarioAtual.nome,
+            usuario_perfil: usuarioAtual.perfil,
+            acao: resolvido ? 'ALERTA_ETIR_RESOLVIDO' : 'ALERTA_ETIR_REABERTO',
+            recurso_tipo: 'SEGURANCA',
+            recurso_id: alvo.id,
+            resultado: 'SUCESSO',
+            detalhes: `Alerta ${alvo.id} (${alvo.tipo}) ${resolvido ? 'marcado como resolvido' : 'reaberto'} por ${usuarioAtual.nome}.`,
+          }
+        ).estado;
+      });
+
+      if (erroNegocio) {
+        return { ok: false, erro: erroNegocio };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: resolvido ? 'Alerta ETIR resolvido' : 'Alerta ETIR reaberto',
+        mensagem: `Indicador da barra superior atualizado e evento ${alertaId} auditado.`,
+      });
+      return { ok: true };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
+  const handleExportarPacoteIncidenteEtir = useCallback(
+    (
+      alertaId: string
+    ): {
+      ok: boolean;
+      erro?: string;
+      contexto?: ContextoEnriquecidoIncidenteETIR;
+    } => {
+      const decisao = podeExecutarAcao(usuarioAtual, 'EXPORTAR_PACOTE_ETIR');
+      if (!decisao.permitido || !usuarioAtual) {
+        registrarNegacaoPermissao({
+          ator: usuarioAtual,
+          acaoLog: 'EXPORTACAO_PACOTE_ETIR_NEGADA',
+          recursoTipo: 'SEGURANCA',
+          recursoId: alertaId,
+          decisao,
+          tituloToast: 'Exportação ETIR não autorizada',
+        });
+        return { ok: false, erro: decisao.motivo };
+      }
+
+      let erroNegocio: string | null = null;
+      let contextoGerado: ContextoEnriquecidoIncidenteETIR | undefined;
+
+      const res = storageRepository.atualizarEstado((atual) => {
+        const alerta = atual.alertas.find((a) => a.id === alertaId);
+        if (!alerta) {
+          erroNegocio = 'Alerta ETIR não encontrado.';
+          return atual;
+        }
+
+        contextoGerado = construirPacoteIncidenteETIR({
+          alerta,
+          operadorAdmin: usuarioAtual,
+          estado: atual,
+        });
+
+        const refRecurso = contextoGerado.cenaAfetada
+          ? `${contextoGerado.cenaAfetada.stac_id} (${contextoGerado.cenaAfetada.id})`
+          : contextoGerado.pedidoAfetado
+            ? `${contextoGerado.pedidoAfetado.codigo} (${contextoGerado.pedidoAfetado.id})`
+            : alerta.recurso_id ?? 'N/A';
+
+        return anexarLog(atual, {
+          usuario_id: usuarioAtual.id,
+          usuario_nome: usuarioAtual.nome,
+          usuario_perfil: usuarioAtual.perfil,
+          acao: 'EXPORTACAO_PACOTE_ETIR',
+          recurso_tipo: 'SEGURANCA',
+          recurso_id: alerta.id,
+          resultado: 'SUCESSO',
+          detalhes: `PacoteIncidenteETIR (${contextoGerado.pacote.schema_versao}) exportado para ${alerta.tipo}. Ator do incidente: ${alerta.ator_nome}${
+            contextoGerado.escopoDescobertaAtor
+              ? ` (escopo ${contextoGerado.escopoDescobertaAtor})`
+              : ''
+          } · Recurso: ${refRecurso} · Evidências: ${contextoGerado.pacote.evidencias_logs.length} log(s).`,
+          sha256_mock: contextoGerado.pacote.integridade_pacote_sha256_mock,
+        }).estado;
+      });
+
+      if (erroNegocio || !contextoGerado) {
+        return { ok: false, erro: erroNegocio ?? 'Falha ao gerar pacote ETIR.' };
+      }
+
+      setEstado(res.estado);
+      mostrarToast({
+        tipo: 'sucesso',
+        titulo: 'Pacote ETIR exportado',
+        mensagem: `${contextoGerado.nomeArquivoSugerido} gerado com hash de integridade e registrado na auditoria.`,
+      });
+      return { ok: true, contexto: contextoGerado };
+    },
+    [usuarioAtual, registrarNegacaoPermissao, mostrarToast]
+  );
+
   const cenaEntregaModal = useMemo(
     () =>
       entregaModalContexto
@@ -2594,6 +3657,10 @@ export function App() {
         totalPedidosVisiveis={pedidosVisiveis.length}
         podeAcessarFilaCope={podeAcessarFilaCope}
         totalPendentesFilaCope={totalPendentesFilaCope}
+        podeAcessarConsoleAdmin={podeAcessarConsoleAdmin}
+        totalAlertasAtivosAdmin={totalAlertasAtivosAdmin}
+        totalAlertasCriticosAdmin={totalAlertasCriticosAdmin}
+        resumoAlertasAdmin={resumoAlertasAdmin}
       />
 
       {abaAtiva === 'CATALOGO' ? (
@@ -2687,7 +3754,7 @@ export function App() {
             }
           />
         </main>
-      ) : (
+      ) : abaAtiva === 'FILA_COPE' ? (
         <main className="eo-workspace">
           <CopeQueueView
             usuarioAtual={usuarioAtual}
@@ -2713,6 +3780,26 @@ export function App() {
             onAprovarLiberacaoPedido={handleAprovarLiberacaoPedido}
             onRejeitarPedido={handleRejeitarPedido}
             onIngerirCenaPedido={handleIngerirCenaPedido}
+          />
+        </main>
+      ) : (
+        <main className="eo-workspace">
+          <AdminConsoleView
+            usuarioAtual={usuarioAtual}
+            contaAtiva={contaAtiva}
+            estado={estado}
+            onVoltarCatalogo={() => setAbaAtiva('CATALOGO')}
+            onSalvarUsuario={handleSalvarUsuarioAdmin}
+            onBloquearContaImediato={handleBloquearContaImediato}
+            onInativarConta={handleInativarContaAdmin}
+            onReativarContaAuditada={handleReativarContaAuditada}
+            onRemoverUsuarioSeguro={handleRemoverUsuarioSeguro}
+            onSalvarSistema={handleSalvarSistemaEspacial}
+            onAlternarAtivoSistema={handleAlternarStatusSistema}
+            onRemoverSistemaSeguro={handleRemoverSistemaSeguro}
+            onAlterarClassificacaoCena={handleAlterarClassificacaoCena}
+            onAlternarResolucaoAlerta={handleAlternarResolucaoAlertaEtir}
+            onExportarPacoteEtir={handleExportarPacoteIncidenteEtir}
           />
         </main>
       )}
