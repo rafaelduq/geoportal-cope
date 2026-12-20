@@ -1,0 +1,29 @@
+# Dependências e build
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Variáveis de ambiente (nunca versionar segredos locais)
+.env
+.env.*
+!.env.example
+
+# Logs e cache
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.vite/
+*.log
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Dumps e arquivos temporários de teste
+*.tmp
+*.bak
+dumps/
