@@ -1,0 +1,571 @@
+import type { Polygon } from 'geojson';
+import type {
+  AlertaSeguranca,
+  BBox,
+  CenaSTAC,
+  EstadoAplicacao,
+  LogAuditoria,
+  PedidoImageamento,
+  SistemaEspacial,
+  Usuario,
+} from '../types/models';
+import { mapearParaStapiStatus } from '../types/models';
+
+export const VERSAO_SCHEMA_STORAGE = 1;
+
+function diasAtrasIso(dias: number, referencia: Date = new Date()): string {
+  const d = new Date(referencia.getTime() - dias * 24 * 60 * 60 * 1000);
+  return d.toISOString();
+}
+
+function criarPoligonoDeBBox(bbox: BBox): Polygon {
+  const [minLon, minLat, maxLon, maxLat] = bbox;
+  return {
+    type: 'Polygon',
+    coordinates: [
+      [
+        [minLon, minLat],
+        [maxLon, minLat],
+        [maxLon, maxLat],
+        [minLon, maxLat],
+        [minLon, minLat],
+      ],
+    ],
+  };
+}
+
+function criarCenaSeed(params: {
+  id: string;
+  stac_id: string;
+  collection: string;
+  sistema_id: string;
+  tipo_sensor: CenaSTAC['tipo_sensor'];
+  classificacao: CenaSTAC['classificacao'];
+  titulo: string;
+  regiao_label: string;
+  data_aquisicao: string;
+  nuvens_pct: number | null;
+  resolucao_m: number;
+  bbox: BBox;
+  preview_cor: string;
+  tamanho_mb: number;
+  sha256_mock: string;
+}): CenaSTAC {
+  return {
+    id: params.id,
+    type: 'Feature',
+    stac_version: '1.0.0',
+    stac_id: params.stac_id,
+    collection: params.collection,
+    sistema_id: params.sistema_id,
+    tipo_sensor: params.tipo_sensor,
+    classificacao: params.classificacao,
+    titulo: params.titulo,
+    regiao_label: params.regiao_label,
+    data_aquisicao: params.data_aquisicao,
+    nuvens_pct: params.nuvens_pct,
+    resolucao_m: params.resolucao_m,
+    bbox: params.bbox,
+    footprint_geojson: criarPoligonoDeBBox(params.bbox),
+    preview_cor: params.preview_cor,
+    tamanho_mb: params.tamanho_mb,
+    sha256_mock: params.sha256_mock,
+    properties: {
+      datetime: params.data_aquisicao,
+      title: params.titulo,
+      ...(params.nuvens_pct !== null ? { 'eo:cloud_cover': params.nuvens_pct } : {}),
+      gsd: params.resolucao_m,
+      'cope:classificacao': params.classificacao,
+      'cope:sistema_id': params.sistema_id,
+      'cope:tipo_sensor': params.tipo_sensor,
+      'cope:regiao': params.regiao_label,
+    },
+    assets: {
+      visual: {
+        href: `local-mock://acervo/${params.collection}/${params.stac_id}.tif`,
+        title: `Produto simulado ${params.stac_id}`,
+        type: 'image/tiff; application=geotiff; profile=cloud-optimized',
+        roles: ['visual', 'data'],
+        'file:checksum': params.sha256_mock,
+        'file:size': Math.round(params.tamanho_mb * 1024 * 1024),
+      },
+    },
+  };
+}
+
+/**
+ * Gera o conjunto inicial de dados simulados (100% fictício, sem credenciais).
+ * Inclui propositalmente cenários para validar as regras de proteção cibernética:
+ * - 3 contas ADMIN ativas (dispara banner > 2 ADMIN ativos no Console ADMIN)
+ * - 1 conta ATIVA sem acesso há 125 dias (dispara alerta de inatividade > 90 dias)
+ * - 1 conta BLOQUEADA (valida fail-closed em permissions.ts)
+ * - Solicitantes com escopo SILENCIOSO e DESCOBERTA_LIBERACAO (valida Trava 1)
+ */
+export function criarEstadoInicial(agora: Date = new Date()): EstadoAplicacao {
+  const usuarios: Usuario[] = [
+    {
+      id: 'usr-sol-silencioso',
+      nome: 'Ana Ribeiro (Solicitante — Silencioso)',
+      email: 'ana.ribeiro@exemplo.local',
+      orgao: 'Divisão de Monitoramento Ambiental (SIM)',
+      perfil: 'SOLICITANTE',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'SILENCIOSO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(1, agora),
+      criado_em: diasAtrasIso(180, agora),
+    },
+    {
+      id: 'usr-sol-descoberta',
+      nome: 'Carlos Mendes (Solicitante — Descoberta)',
+      email: 'carlos.mendes@exemplo.local',
+      orgao: 'Coordenação de Defesa Civil (SIM)',
+      perfil: 'SOLICITANTE',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'DESCOBERTA_LIBERACAO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(2, agora),
+      criado_em: diasAtrasIso(150, agora),
+    },
+    {
+      id: 'usr-eng-cope',
+      nome: 'Marina Costa (Engenheira COPE)',
+      email: 'marina.costa@exemplo.local',
+      orgao: 'Centro de Operações Espaciais (SIM)',
+      perfil: 'ENGENHEIRO_COPE',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'DESCOBERTA_LIBERACAO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(0, agora),
+      criado_em: diasAtrasIso(320, agora),
+    },
+    {
+      id: 'usr-admin-1',
+      nome: 'Rafael Souza (ADMIN)',
+      email: 'rafael.souza@exemplo.local',
+      orgao: 'Governança e Segurança COPE (SIM)',
+      perfil: 'ADMIN',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'DESCOBERTA_LIBERACAO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(0, agora),
+      criado_em: diasAtrasIso(400, agora),
+    },
+    {
+      id: 'usr-admin-2',
+      nome: 'Helena Duarte (ADMIN)',
+      email: 'helena.duarte@exemplo.local',
+      orgao: 'Governança e Segurança COPE (SIM)',
+      perfil: 'ADMIN',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'DESCOBERTA_LIBERACAO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(14, agora),
+      criado_em: diasAtrasIso(360, agora),
+    },
+    {
+      id: 'usr-admin-3',
+      nome: 'Bruno Almeida (ADMIN Excedente)',
+      email: 'bruno.almeida@exemplo.local',
+      orgao: 'Auditoria Técnica (SIM)',
+      perfil: 'ADMIN',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'DESCOBERTA_LIBERACAO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(35, agora),
+      criado_em: diasAtrasIso(290, agora),
+    },
+    {
+      id: 'usr-inativa-ativa',
+      nome: 'Tiago Ferreira (Inativo > 90d ainda ATIVO)',
+      email: 'tiago.ferreira@exemplo.local',
+      orgao: 'Agência Parceira Norte (SIM)',
+      perfil: 'SOLICITANTE',
+      status_conta: 'ATIVA',
+      escopo_descoberta_restrita: 'SILENCIOSO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(125, agora),
+      criado_em: diasAtrasIso(410, agora),
+    },
+    {
+      id: 'usr-inativa-formal',
+      nome: 'Lívia Barros (Conta INATIVA)',
+      email: 'livia.barros@exemplo.local',
+      orgao: 'Projeto Encerrado 2025 (SIM)',
+      perfil: 'SOLICITANTE',
+      status_conta: 'INATIVA',
+      escopo_descoberta_restrita: 'SILENCIOSO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(190, agora),
+      criado_em: diasAtrasIso(500, agora),
+    },
+    {
+      id: 'usr-bloqueada',
+      nome: 'Pedro Nogueira (Conta BLOQUEADA)',
+      email: 'pedro.nogueira@exemplo.local',
+      orgao: 'Externo Revogado (SIM)',
+      perfil: 'SOLICITANTE',
+      status_conta: 'BLOQUEADA',
+      escopo_descoberta_restrita: 'SILENCIOSO',
+      cenas_restritas_autorizadas_ids: [],
+      ultimo_acesso_em: diasAtrasIso(42, agora),
+      criado_em: diasAtrasIso(220, agora),
+    },
+  ];
+
+  // Nomes iniciais apenas como exemplo — cadastráveis livremente pelo ADMIN
+  const sistemas: SistemaEspacial[] = [
+    {
+      id: 'sys-opt-1',
+      nome: 'CBERS-4A WPM (Exemplo)',
+      sigla: 'OPT-WPM',
+      tipo_sensor: 'OPTICO',
+      operador: 'Operador Público (SIM)',
+      resolucao_m: 2.0,
+      banda_ou_espectro: 'PAN + RGB + NIR',
+      ativo: true,
+      criado_por: 'usr-admin-1',
+      criado_em: diasAtrasIso(300, agora),
+    },
+    {
+      id: 'sys-sar-1',
+      nome: 'Sentinel-1 C-SAR (Exemplo)',
+      sigla: 'SAR-C1',
+      tipo_sensor: 'SAR',
+      operador: 'Consórcio Radar (SIM)',
+      resolucao_m: 5.0,
+      banda_ou_espectro: 'Banda C (VV/VH)',
+      ativo: true,
+      criado_por: 'usr-admin-1',
+      criado_em: diasAtrasIso(280, agora),
+    },
+    {
+      id: 'sys-com-1',
+      nome: 'Constelação VHR Comercial (Exemplo)',
+      sigla: 'COM-VHR',
+      tipo_sensor: 'COMERCIAL',
+      operador: 'Fornecedor Comercial (SIM)',
+      resolucao_m: 0.5,
+      banda_ou_espectro: 'Multiespectral 4 bandas',
+      ativo: true,
+      criado_por: 'usr-admin-1',
+      criado_em: diasAtrasIso(240, agora),
+    },
+  ];
+
+  const cenas: CenaSTAC[] = [
+    criarCenaSeed({
+      id: 'cena-001',
+      stac_id: 'OPT_DF_2026_001',
+      collection: 'opt-wpm-exemplo',
+      sistema_id: 'sys-opt-1',
+      tipo_sensor: 'OPTICO',
+      classificacao: 'ABERTA',
+      titulo: 'Distrito Federal — Corredor Central',
+      regiao_label: 'Centro-Oeste / DF',
+      data_aquisicao: diasAtrasIso(5, agora),
+      nuvens_pct: 6,
+      resolucao_m: 2.0,
+      bbox: [-48.25, -16.05, -47.45, -15.48],
+      preview_cor: '#2563eb',
+      tamanho_mb: 342.4,
+      sha256_mock: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    }),
+    criarCenaSeed({
+      id: 'cena-002',
+      stac_id: 'SAR_AM_2026_002',
+      collection: 'sar-c1-exemplo',
+      sistema_id: 'sys-sar-1',
+      tipo_sensor: 'SAR',
+      classificacao: 'ABERTA',
+      titulo: 'Baixo Tapajós — Monitoramento Fluvial SAR',
+      regiao_label: 'Norte / PA',
+      data_aquisicao: diasAtrasIso(9, agora),
+      nuvens_pct: null,
+      resolucao_m: 5.0,
+      bbox: [-55.65, -3.35, -54.55, -2.25],
+      preview_cor: '#0d9488',
+      tamanho_mb: 518.2,
+      sha256_mock: 'sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae',
+    }),
+    criarCenaSeed({
+      id: 'cena-003',
+      stac_id: 'COM_SP_2026_003',
+      collection: 'com-vhr-exemplo',
+      sistema_id: 'sys-com-1',
+      tipo_sensor: 'COMERCIAL',
+      classificacao: 'RESTRITA',
+      titulo: 'Complexo Portuário — Área Sob Controle',
+      regiao_label: 'Sudeste / Litoral SP',
+      data_aquisicao: diasAtrasIso(3, agora),
+      nuvens_pct: 2,
+      resolucao_m: 0.5,
+      bbox: [-46.52, -24.12, -46.15, -23.82],
+      preview_cor: '#b45309',
+      tamanho_mb: 894.6,
+      sha256_mock: 'sha256:4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce',
+    }),
+    criarCenaSeed({
+      id: 'cena-004',
+      stac_id: 'SAR_MT_2026_004',
+      collection: 'sar-c1-exemplo',
+      sistema_id: 'sys-sar-1',
+      tipo_sensor: 'SAR',
+      classificacao: 'RESTRITA',
+      titulo: 'Faixa de Monitoramento — Sensor Radar',
+      regiao_label: 'Centro-Oeste / Fronteira Oeste',
+      data_aquisicao: diasAtrasIso(7, agora),
+      nuvens_pct: null,
+      resolucao_m: 5.0,
+      bbox: [-58.45, -17.95, -57.35, -16.85],
+      preview_cor: '#dc2626',
+      tamanho_mb: 612.0,
+      sha256_mock: 'sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b',
+    }),
+    criarCenaSeed({
+      id: 'cena-005',
+      stac_id: 'OPT_BA_2026_005',
+      collection: 'opt-wpm-exemplo',
+      sistema_id: 'sys-opt-1',
+      tipo_sensor: 'OPTICO',
+      classificacao: 'ABERTA',
+      titulo: 'Vale do São Francisco — Mosaico Agrícola',
+      regiao_label: 'Nordeste / BA-PE',
+      data_aquisicao: diasAtrasIso(12, agora),
+      nuvens_pct: 11,
+      resolucao_m: 2.0,
+      bbox: [-40.95, -9.85, -40.05, -9.05],
+      preview_cor: '#16a34a',
+      tamanho_mb: 286.9,
+      sha256_mock: 'sha256:ef2d127de37b942baad06145e54b0c619a1f22327b2ebbcfbec78f5564afe39d',
+    }),
+    criarCenaSeed({
+      id: 'cena-006',
+      stac_id: 'COM_MS_2026_006',
+      collection: 'com-vhr-exemplo',
+      sistema_id: 'sys-com-1',
+      tipo_sensor: 'COMERCIAL',
+      classificacao: 'ABERTA',
+      titulo: 'Pantanal Sul — Bacia Hidrográfica',
+      regiao_label: 'Centro-Oeste / MS',
+      data_aquisicao: diasAtrasIso(18, agora),
+      nuvens_pct: 4,
+      resolucao_m: 0.5,
+      bbox: [-57.15, -20.15, -56.25, -19.35],
+      preview_cor: '#7c3aed',
+      tamanho_mb: 745.1,
+      sha256_mock: 'sha256:e7f6c011776e8db7cd330b54174fd76f7d0216b612387a5ffcfb81e6f0919683',
+    }),
+  ];
+
+  const bboxPedido1: BBox = [-43.55, -22.98, -43.1, -22.65];
+  const bboxPedido2: BBox = [-48.15, -15.95, -47.65, -15.58];
+  const bboxPedido3: BBox = [-46.48, -24.08, -46.22, -23.86];
+
+  const pedidos: PedidoImageamento[] = [
+    {
+      id: 'ped-001',
+      codigo: 'COPE-2026-0001',
+      modalidade: 'NOVA_COLETA',
+      stapi_order_status: mapearParaStapiStatus('EM_COLETA'),
+      solicitante_id: 'usr-sol-silencioso',
+      titulo: 'Nova coleta SAR — Região Metropolitana (Simulado)',
+      descricao: 'Acompanhamento de áreas sujeitas a alagamento em período chuvoso.',
+      aoi_geojson: criarPoligonoDeBBox(bboxPedido1),
+      bbox: bboxPedido1,
+      tipo_sensor: 'SAR',
+      sistema_preferencial_id: 'sys-sar-1',
+      janela_inicio: diasAtrasIso(4, agora),
+      janela_fim: diasAtrasIso(-10, agora),
+      prioridade: 'ALTA',
+      status: 'EM_COLETA',
+      cenas_vinculadas_ids: [],
+      duplicidade_detectada: false,
+      criado_em: diasAtrasIso(6, agora),
+      atualizado_em: diasAtrasIso(2, agora),
+      historico: [
+        {
+          id: 'ev-001',
+          timestamp: diasAtrasIso(6, agora),
+          ator_id: 'usr-sol-silencioso',
+          ator_nome: 'Ana Ribeiro (Solicitante — Silencioso)',
+          ator_perfil: 'SOLICITANTE',
+          acao: 'PEDIDO_CRIADO',
+          detalhes: 'Solicitação de nova coleta SAR enviada sem duplicidade no acervo.',
+          status_novo: 'SOLICITADO',
+        },
+        {
+          id: 'ev-002',
+          timestamp: diasAtrasIso(4, agora),
+          ator_id: 'usr-eng-cope',
+          ator_nome: 'Marina Costa (Engenheira COPE)',
+          ator_perfil: 'ENGENHEIRO_COPE',
+          acao: 'PRIORIZACAO_APROVADA',
+          detalhes: 'Prioridade definida como ALTA e encaminhada para programação orbital.',
+          status_anterior: 'SOLICITADO',
+          status_novo: 'APROVADO',
+        },
+        {
+          id: 'ev-003',
+          timestamp: diasAtrasIso(2, agora),
+          ator_id: 'usr-eng-cope',
+          ator_nome: 'Marina Costa (Engenheira COPE)',
+          ator_perfil: 'ENGENHEIRO_COPE',
+          acao: 'COLETA_INICIADA',
+          detalhes: 'Ordem enviada ao sistema SAR-C1 (STAPI status: running).',
+          status_anterior: 'APROVADO',
+          status_novo: 'EM_COLETA',
+        },
+      ],
+    },
+    {
+      id: 'ped-002',
+      codigo: 'COPE-2026-0002',
+      modalidade: 'ATENDIMENTO_ACERVO',
+      stapi_order_status: mapearParaStapiStatus('ATENDIDO_ACERVO'),
+      solicitante_id: 'usr-sol-silencioso',
+      titulo: 'Cobertura óptica DF — Exceção justificada atendida via acervo',
+      descricao: 'Verificação multitemporal do eixo central com baixa nebulosidade.',
+      aoi_geojson: criarPoligonoDeBBox(bboxPedido2),
+      bbox: bboxPedido2,
+      tipo_sensor: 'OPTICO',
+      sistema_preferencial_id: 'sys-opt-1',
+      janela_inicio: diasAtrasIso(10, agora),
+      janela_fim: diasAtrasIso(-2, agora),
+      max_nuvens_pct: 15,
+      prioridade: 'MEDIA',
+      status: 'ATENDIDO_ACERVO',
+      cena_referencia_id: 'cena-001',
+      cenas_vinculadas_ids: ['cena-001'],
+      duplicidade_detectada: true,
+      justificativa_duplicidade: 'Solicitação formal de registro para atendimento rastreado do projeto.',
+      criado_em: diasAtrasIso(8, agora),
+      atualizado_em: diasAtrasIso(3, agora),
+      historico: [
+        {
+          id: 'ev-004',
+          timestamp: diasAtrasIso(8, agora),
+          ator_id: 'usr-sol-silencioso',
+          ator_nome: 'Ana Ribeiro (Solicitante — Silencioso)',
+          ator_perfil: 'SOLICITANTE',
+          acao: 'PEDIDO_CRIADO_COM_DUPLICIDADE',
+          detalhes: 'Acervo já possuía cena ABERTA compatível (OPT_DF_2026_001).',
+          status_novo: 'SOLICITADO',
+        },
+        {
+          id: 'ev-005',
+          timestamp: diasAtrasIso(3, agora),
+          ator_id: 'usr-eng-cope',
+          ator_nome: 'Marina Costa (Engenheira COPE)',
+          ator_perfil: 'ENGENHEIRO_COPE',
+          acao: 'ATENDIDO_PELO_ACERVO',
+          detalhes: 'Nova coleta evitada: cena OPT_DF_2026_001 vinculada diretamente.',
+          status_anterior: 'SOLICITADO',
+          status_novo: 'ATENDIDO_ACERVO',
+        },
+      ],
+    },
+    {
+      id: 'ped-003',
+      codigo: 'COPE-2026-0003',
+      modalidade: 'LIBERACAO_ACESSO',
+      stapi_order_status: mapearParaStapiStatus('AGUARDANDO_LIBERACAO'),
+      solicitante_id: 'usr-sol-descoberta',
+      titulo: 'Solicitação de liberação — Cena RESTRITA (Litoral SP)',
+      descricao: 'Apoio simulado à Defesa Civil para avaliação de encostas.',
+      aoi_geojson: criarPoligonoDeBBox(bboxPedido3),
+      bbox: bboxPedido3,
+      tipo_sensor: 'COMERCIAL',
+      janela_inicio: diasAtrasIso(5, agora),
+      janela_fim: diasAtrasIso(1, agora),
+      prioridade: 'CRITICA',
+      status: 'AGUARDANDO_LIBERACAO',
+      cena_referencia_id: 'cena-003',
+      cenas_vinculadas_ids: [],
+      duplicidade_detectada: true,
+      liberacao_acesso_aprovada: false,
+      criado_em: diasAtrasIso(2, agora),
+      atualizado_em: diasAtrasIso(1, agora),
+      historico: [
+        {
+          id: 'ev-006',
+          timestamp: diasAtrasIso(2, agora),
+          ator_id: 'usr-sol-descoberta',
+          ator_nome: 'Carlos Mendes (Solicitante — Descoberta)',
+          ator_perfil: 'SOLICITANTE',
+          acao: 'SOLICITACAO_LIBERACAO_CRIADA',
+          detalhes: 'Solicitação aberta via modo de descoberta para cena RESTRITA existente no acervo.',
+          status_novo: 'AGUARDANDO_LIBERACAO',
+        },
+      ],
+    },
+  ];
+
+  const logs: LogAuditoria[] = [
+    {
+      id: 'log-001',
+      timestamp: diasAtrasIso(3, agora),
+      usuario_id: 'usr-admin-1',
+      usuario_nome: 'Rafael Souza (ADMIN)',
+      usuario_perfil: 'ADMIN',
+      acao: 'INICIALIZACAO_CATALOGO',
+      recurso_tipo: 'SISTEMA',
+      recurso_id: 'geoportal-cope',
+      resultado: 'SUCESSO',
+      detalhes: 'Catálogo local simulado inicializado com 6 cenas STAC e 3 sistemas espaciais.',
+    },
+    {
+      id: 'log-002',
+      timestamp: diasAtrasIso(1, agora),
+      usuario_id: 'usr-sol-silencioso',
+      usuario_nome: 'Ana Ribeiro (Solicitante — Silencioso)',
+      usuario_perfil: 'SOLICITANTE',
+      acao: 'ACESSO_CENA_RESTRITA',
+      recurso_tipo: 'CENA',
+      recurso_id: 'cena-003',
+      resultado: 'NEGADO',
+      detalhes: 'Tentativa simulada de consulta direta à cena RESTRITA bloqueada pelo permissions.ts.',
+    },
+    {
+      id: 'log-003',
+      timestamp: diasAtrasIso(0, agora),
+      usuario_id: 'usr-eng-cope',
+      usuario_nome: 'Marina Costa (Engenheira COPE)',
+      usuario_perfil: 'ENGENHEIRO_COPE',
+      acao: 'DOWNLOAD_COMPLETO',
+      recurso_tipo: 'ENTREGA',
+      recurso_id: 'cena-001',
+      resultado: 'SUCESSO',
+      detalhes: 'Entrega simulada concluída com verificação de integridade.',
+      sha256_mock: 'sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
+    },
+  ];
+
+  const alertas: AlertaSeguranca[] = [
+    {
+      id: 'alrt-001',
+      timestamp: diasAtrasIso(1, agora),
+      tipo: 'ACESSO_NEGADO_RESTRITA',
+      severidade: 'ALTA',
+      ator_id: 'usr-sol-silencioso',
+      ator_nome: 'Ana Ribeiro (Solicitante — Silencioso)',
+      recurso_id: 'cena-003',
+      resumo: 'Tentativa negada de acesso direto a cena classificada como RESTRITA.',
+      log_ids_relacionados: ['log-002'],
+      resolvido: false,
+    },
+  ];
+
+  return {
+    versao_schema: VERSAO_SCHEMA_STORAGE,
+    atualizado_em: agora.toISOString(),
+    sessao_usuario_id: 'usr-admin-1',
+    usuarios,
+    sistemas,
+    cenas,
+    pedidos,
+    entregas: [],
+    logs,
+    alertas,
+  };
+}
