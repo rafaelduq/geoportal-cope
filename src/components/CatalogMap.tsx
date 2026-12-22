@@ -51,25 +51,158 @@ interface CatalogMapProps {
   onErroTileAutenticado?: (mensagem: string) => void;
 }
 
-function criarBasemapLayer(basemap: BasemapId): L.TileLayer {
-  if (basemap === 'satellite') {
-    return L.tileLayer(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-      {
-        attribution: 'Imagens &copy; Esri',
-        maxZoom: 18,
-      }
-    );
+const FALLBACK_BASEMAP_TILE_URL =
+  'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
+
+let avisoBasemapInvalidoEmitido = false;
+
+interface ConfigBasemapResolvida {
+  url: string;
+  usandoCustomEnv: boolean;
+  attribution: string;
+  subdomains?: string;
+  labelBotao: string;
+  labelCurtoSwipe: string;
+}
+
+function sanitizarUrlParaLog(raw: string): string {
+  return raw.split(/[?#]/)[0];
+}
+
+function validarTemplateTileRaster(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  const caminhoSemQuery = url.split(/[?#]/)[0].toLowerCase();
+  if (caminhoSemQuery.endsWith('.json')) return false;
+  return (
+    url.includes('{z}') &&
+    url.includes('{x}') &&
+    (url.includes('{y}') || url.includes('{-y}'))
+  );
+}
+
+function inferirMetadadosBasemap(urlTemplate: string): {
+  attribution: string;
+  subdomains?: string;
+  labelBotao: string;
+  labelCurtoSwipe: string;
+} {
+  const urlLower = urlTemplate.split(/[?#]/)[0].toLowerCase();
+  const temPlaceholderSubdominio = urlTemplate.includes('{s}');
+  const ehCarto = urlLower.includes('cartocdn.com') || urlLower.includes('carto.com');
+  const ehOsm = urlLower.includes('openstreetmap.org');
+  const ehEsri = urlLower.includes('arcgisonline.com');
+
+  const attribution = ehCarto
+    ? '&copy; OpenStreetMap &copy; CARTO'
+    : ehOsm
+      ? '&copy; OpenStreetMap contributors'
+      : ehEsri
+        ? 'Imagens &copy; Esri'
+        : '&copy; OpenStreetMap';
+
+  const subdomains = temPlaceholderSubdominio
+    ? ehCarto
+      ? 'abcd'
+      : 'abc'
+    : undefined;
+
+  if (urlLower.includes('voyager')) {
+    return {
+      attribution,
+      subdomains,
+      labelBotao: 'Carto Voyager',
+      labelCurtoSwipe: 'Voyager',
+    };
+  }
+  if (urlLower.includes('positron') || urlLower.includes('light')) {
+    return {
+      attribution,
+      subdomains,
+      labelBotao: 'Carto Positron',
+      labelCurtoSwipe: 'Positron',
+    };
+  }
+  if (urlLower.includes('dark')) {
+    return {
+      attribution,
+      subdomains,
+      labelBotao: 'Dark Matter',
+      labelCurtoSwipe: 'Dark',
+    };
+  }
+  if (ehOsm) {
+    return {
+      attribution,
+      subdomains,
+      labelBotao: 'OpenStreetMap',
+      labelCurtoSwipe: 'OSM',
+    };
+  }
+  return {
+    attribution,
+    subdomains,
+    labelBotao: 'Mapa Padrão',
+    labelCurtoSwipe: 'Padrão',
+  };
+}
+
+function resolverConfigBasemapPadrao(forcarFallback = false): ConfigBasemapResolvida {
+  const bruto = (import.meta.env.VITE_BASEMAP_TILE_URL ?? '').trim();
+
+  if (!forcarFallback && bruto.length > 0) {
+    if (validarTemplateTileRaster(bruto)) {
+      return {
+        url: bruto,
+        usandoCustomEnv: true,
+        ...inferirMetadadosBasemap(bruto),
+      };
+    }
+
+    if (!avisoBasemapInvalidoEmitido) {
+      avisoBasemapInvalidoEmitido = true;
+      console.warn(
+        `[CatalogMap] VITE_BASEMAP_TILE_URL (${sanitizarUrlParaLog(bruto)}) não é um template raster {z}/{x}/{y} válido; aplicando fallback público seguro.`
+      );
+    }
   }
 
-  return L.tileLayer(
-    'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
+  return {
+    url: FALLBACK_BASEMAP_TILE_URL,
+    usandoCustomEnv: false,
+    ...inferirMetadadosBasemap(FALLBACK_BASEMAP_TILE_URL),
+  };
+}
+
+function criarBasemapLayer(
+  basemap: BasemapId,
+  forcarFallback = false
+): { layer: L.TileLayer; usandoCustomEnv: boolean } {
+  if (basemap === 'satellite') {
+    return {
+      layer: L.tileLayer(
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        {
+          pane: 'basemapPane',
+          zIndex: 1,
+          attribution: 'Imagens &copy; Esri',
+          maxZoom: 18,
+        }
+      ),
+      usandoCustomEnv: false,
+    };
+  }
+
+  const cfg = resolverConfigBasemapPadrao(forcarFallback);
+  return {
+    layer: L.tileLayer(cfg.url, {
+      pane: 'basemapPane',
+      zIndex: 1,
+      attribution: cfg.attribution,
       maxZoom: 19,
-    }
-  );
+      ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
+    }),
+    usandoCustomEnv: cfg.usandoCustomEnv,
+  };
 }
 
 function bboxParaLatLngBounds(bbox: BBox): L.LatLngBoundsExpression {
@@ -118,6 +251,7 @@ export function CatalogMap({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [basemap, setBasemap] = useState<BasemapId>('dark');
+  const [fallbackBasemapRuntime, setFallbackBasemapRuntime] = useState(false);
   const [desenhandoBBox, setDesenhandoBBox] = useState(false);
   const [importandoAoi, setImportandoAoi] = useState(false);
   const [swipePosPct, setSwipePosPct] = useState(50);
@@ -133,6 +267,11 @@ export function CatalogMap({
   onSelecionarCenaRef.current = onSelecionarCena;
   onDefinirAoiBBoxRef.current = onDefinirAoiBBox;
   onErroTileAutenticadoRef.current = onErroTileAutenticado;
+
+  const configBasemapPadrao = useMemo(
+    () => resolverConfigBasemapPadrao(fallbackBasemapRuntime),
+    [fallbackBasemapRuntime]
+  );
 
   const sombraAberta = useMemo(
     () => alertasSombra.find((s) => s.item.id === sombraAbertaId) ?? null,
@@ -199,15 +338,14 @@ export function CatalogMap({
       return pane;
     };
 
+    criarPane('basemapPane', '200');
     criarPane('alertaSombraPane', '350');
-    criarPane('cenaRasterPane', '405');
+    const cenaRasterPane = criarPane('cenaRasterPane', '405');
+    cenaRasterPane.style.pointerEvents = 'none';
     criarPane('cenaFootprintPane', '410');
     criarPane('swipeLeftPane', '430');
     criarPane('swipeRightPane', '435');
     criarPane('aoiPane', '460');
-
-    const tileInicial = criarBasemapLayer('dark').addTo(map);
-    basemapLayerRef.current = tileInicial;
 
     sombraGroupRef.current = L.layerGroup().addTo(map);
     rasterGroupRef.current = L.layerGroup().addTo(map);
@@ -241,17 +379,43 @@ export function CatalogMap({
     };
   }, []);
 
-  // Alterna basemap público sem chave de API
+  // Alterna basemap (VITE_BASEMAP_TILE_URL com fallback seguro ou Esri Satélite) na pane inferior
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     if (basemapLayerRef.current) {
+      basemapLayerRef.current.off();
       map.removeLayer(basemapLayerRef.current);
+      basemapLayerRef.current = null;
     }
-    const novoLayer = criarBasemapLayer(basemap).addTo(map);
+
+    const { layer: novoLayer, usandoCustomEnv } = criarBasemapLayer(
+      basemap,
+      fallbackBasemapRuntime
+    );
+
+    if (usandoCustomEnv) {
+      let errosConsecutivos = 0;
+      let algumTileCarregado = false;
+
+      novoLayer.on('tileload', () => {
+        algumTileCarregado = true;
+        errosConsecutivos = 0;
+      });
+
+      novoLayer.on('tileerror', () => {
+        if (algumTileCarregado) return;
+        errosConsecutivos += 1;
+        if (errosConsecutivos >= 6) {
+          setFallbackBasemapRuntime(true);
+        }
+      });
+    }
+
+    novoLayer.addTo(map);
     basemapLayerRef.current = novoLayer;
-  }, [basemap]);
+  }, [basemap, fallbackBasemapRuntime]);
 
   // Renderiza footprints apenas para cenas explicitamente permitidas pelo permissions.ts
   useEffect(() => {
@@ -710,7 +874,7 @@ export function CatalogMap({
             className={`map-tool-btn ${basemap === 'dark' ? 'map-tool-btn-active' : ''}`}
             onClick={() => setBasemap('dark')}
           >
-            Dark Matter
+            {configBasemapPadrao.labelBotao}
           </button>
           <button
             type="button"
@@ -904,7 +1068,9 @@ export function CatalogMap({
                 value={swipeEsquerdaId}
                 onChange={(e) => onAlterarSwipeEsquerda(e.target.value)}
               >
-                <option value="BASEMAP">Mapa Base ({basemap === 'dark' ? 'Dark' : 'Esri'})</option>
+                <option value="BASEMAP">
+                  Mapa Base ({basemap === 'dark' ? configBasemapPadrao.labelCurtoSwipe : 'Esri'})
+                </option>
                 {cenasCompletas.map((item) => (
                   <option key={item.cena.id} value={item.cena.id}>
                     {item.cena.stac_id} ({item.cena.tipo_sensor})

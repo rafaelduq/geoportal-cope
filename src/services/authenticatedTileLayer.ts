@@ -23,6 +23,7 @@ export interface OpcoesAuthenticatedCogTileLayer {
   cenaId: string;
   bbox: BBox;
   pane?: string;
+  zIndex?: number;
   opacity?: number;
   maxZoom?: number;
   minZoom?: number;
@@ -74,7 +75,8 @@ export class AuthenticatedCogTileLayer extends L.GridLayer {
 
   constructor(opcoes: OpcoesAuthenticatedCogTileLayer) {
     super({
-      pane: opcoes.pane,
+      pane: opcoes.pane || 'cenaRasterPane',
+      zIndex: opcoes.zIndex ?? 10,
       opacity: opcoes.opacity ?? 0.94,
       bounds: bboxParaBoundsLeaflet(opcoes.bbox),
       minZoom: opcoes.minZoom ?? 0,
