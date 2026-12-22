@@ -73,6 +73,8 @@ export interface ContextoEnriquecidoIncidenteETIR {
     status: StatusPedido;
   };
   checksumEvidenciaPrincipal?: string;
+  /** Payload JSON bruto devolvido pelo backend para preservar o manifesto SHA-256 original. */
+  payloadOriginalApi?: Record<string, unknown>;
 }
 
 const MAX_EVIDENCIAS_PACOTE_ETIR = 8;

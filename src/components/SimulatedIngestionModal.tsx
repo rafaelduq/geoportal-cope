@@ -3,6 +3,7 @@ import type {
   CenaSTAC,
   ClassificacaoCena,
   PedidoImageamento,
+  RetornoOperacaoUI,
   SistemaEspacial,
   Usuario,
 } from '../types/models';
@@ -21,6 +22,7 @@ export interface DadosIngestaoSimulada {
   titulo: string;
   regiaoLabel: string;
   classificacao: ClassificacaoCena;
+  origemRestricao?: string;
   nuvensPct: number | null;
   tamanhoMb: number;
   autorizarSolicitante: boolean;
@@ -38,7 +40,7 @@ interface SimulatedIngestionModalProps {
   onConfirmarIngestao: (
     pedidoId: string,
     dados: DadosIngestaoSimulada
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
 }
 
 export function SimulatedIngestionModal({
@@ -65,6 +67,8 @@ export function SimulatedIngestionModal({
   const [nuvensPct, setNuvensPct] = useState(6);
   const [tamanhoMb, setTamanhoMb] = useState(320);
   const [observacao, setObservacao] = useState('');
+  const [origemRestricao, setOrigemRestricao] = useState('CONTROLE_OPERACIONAL_COPE');
+  const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
 
   useEffect(() => {
@@ -127,8 +131,9 @@ export function SimulatedIngestionModal({
     }
   };
 
-  const handleSubmit = (ev: React.FormEvent) => {
+  const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (enviando) return;
     setErro(null);
 
     if (!sistemaSelecionado) {
@@ -168,27 +173,36 @@ export function SimulatedIngestionModal({
         ? null
         : Math.max(0, Math.min(100, Math.round(Number(nuvensPct) || 0)));
 
-    const res = onConfirmarIngestao(pedido.id, {
-      sistemaId: sistemaSelecionado.id,
-      stacId: stacIdLimpo,
-      titulo: titulo.trim(),
-      regiaoLabel: regiaoLabel.trim(),
-      classificacao,
-      nuvensPct: nuvensValor,
-      tamanhoMb: tamanhoValido,
-      autorizarSolicitante:
-        classificacao === 'RESTRITA' && solicitante?.perfil === 'SOLICITANTE'
-          ? autorizarSolicitante
-          : false,
-      observacao: observacao.trim() || undefined,
-    });
+    setEnviando(true);
+    try {
+      const res = await Promise.resolve(
+        onConfirmarIngestao(pedido.id, {
+          sistemaId: sistemaSelecionado.id,
+          stacId: stacIdLimpo,
+          titulo: titulo.trim(),
+          regiaoLabel: regiaoLabel.trim(),
+          classificacao,
+          origemRestricao:
+            classificacao === 'RESTRITA'
+              ? origemRestricao.trim() || 'CONTROLE_OPERACIONAL_COPE'
+              : undefined,
+          nuvensPct: nuvensValor,
+          tamanhoMb: tamanhoValido,
+          autorizarSolicitante:
+            classificacao === 'RESTRITA' ? autorizarSolicitante : false,
+          observacao: observacao.trim() || undefined,
+        })
+      );
 
-    if (!res.ok) {
-      setErro(res.erro ?? 'Falha ao catalogar a cena simulada.');
-      return;
+      if (!res.ok) {
+        setErro(res.erro ?? 'Falha ao catalogar a cena simulada.');
+        return;
+      }
+
+      onFechar();
+    } finally {
+      setEnviando(false);
     }
-
-    onFechar();
   };
 
   return (
@@ -338,24 +352,40 @@ export function SimulatedIngestionModal({
             </div>
           </div>
 
-          {classificacao === 'RESTRITA' && solicitante?.perfil === 'SOLICITANTE' && (
-            <label className="mode-radio-card">
-              <input
-                type="checkbox"
-                checked={autorizarSolicitante}
-                onChange={(e) => setAutorizarSolicitante(e.target.checked)}
-              />
-              <div>
-                <strong>
-                  Autorizar acesso pontual imediato desta cena RESTRITA ao solicitante do pedido
-                  (<code>cenas_restritas_autorizadas_ids</code>)
-                </strong>
-                <span>
-                  Disponibiliza a entrega para <strong>{solicitante.nome}</strong> mantendo a cena
-                  protegida para os demais usuários.
-                </span>
+          {classificacao === 'RESTRITA' && (
+            <>
+              <div className="filter-group">
+                <label htmlFor="ing-origem-restricao" className="filter-label">
+                  Origem da restrição
+                </label>
+                <input
+                  id="ing-origem-restricao"
+                  type="text"
+                  className="eo-input"
+                  value={origemRestricao}
+                  onChange={(e) => setOrigemRestricao(e.target.value)}
+                  placeholder="CONTROLE_OPERACIONAL_COPE"
+                />
               </div>
-            </label>
+              <label className="mode-radio-card">
+                <input
+                  type="checkbox"
+                  checked={autorizarSolicitante}
+                  onChange={(e) => setAutorizarSolicitante(e.target.checked)}
+                />
+                <div>
+                  <strong>
+                    Autorizar acesso pontual imediato desta cena RESTRITA ao solicitante do pedido
+                    (<code>cenas_restritas_autorizadas_ids</code>)
+                  </strong>
+                  <span>
+                    Disponibiliza a entrega para{' '}
+                    <strong>{solicitante?.nome ?? 'o solicitante'}</strong> mantendo a cena protegida
+                    para os demais usuários.
+                  </span>
+                </div>
+              </label>
+            </>
           )}
 
           <div className="form-grid-2">
@@ -433,15 +463,17 @@ export function SimulatedIngestionModal({
           )}
 
           <footer className="modal-footer modal-footer-inline">
-            <button type="button" className="btn-card-action" onClick={onFechar}>
+            <button type="button" className="btn-card-action" disabled={enviando} onClick={onFechar}>
               Cancelar
             </button>
             <button
               type="submit"
               className="btn-primary-solid"
-              disabled={!sistemaSelecionado}
+              disabled={!sistemaSelecionado || enviando}
             >
-              Catalogar Cena e Concluir (ENTREGUE)
+              {enviando
+                ? 'Catalogando cena...'
+                : 'Catalogar Cena e Concluir (ENTREGUE)'}
             </button>
           </footer>
         </form>

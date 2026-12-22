@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { podeGerenciarPedidos } from '../security/permissions';
+import type { StatusOrdemZona3DTO } from '../services/apiMappers';
 import type {
   BBox,
   CenaSTAC,
   ModalidadePedido,
   PedidoImageamento,
   PrioridadePedido,
+  RetornoOperacaoUI,
   SistemaEspacial,
   StapiOrderStatus,
   StatusPedido,
@@ -48,6 +50,13 @@ interface CopeQueueViewProps {
   sistemas: SistemaEspacial[];
   cenas: CenaSTAC[];
   pedidos: PedidoImageamento[];
+  modoApi?: boolean;
+  carregandoFila?: boolean;
+  onRecarregarFila?: () => void;
+  onSelecionarPedidoApi?: (pedidoId: string) => void;
+  onConsultarOrdemZona3?: (
+    pedidoId: string
+  ) => Promise<{ ok: boolean; statusOrdem?: StatusOrdemZona3DTO; erro?: string }>;
   onVoltarCatalogo: () => void;
   onVerAoiNoMapa: (pedido: PedidoImageamento) => void;
   onAbrirCenaNoMapa: (cenaId: string) => void;
@@ -60,35 +69,35 @@ interface CopeQueueViewProps {
     pedidoId: string,
     novaPrioridade: PrioridadePedido,
     justificativa: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onDefinirSistemaAtendimento: (
     pedidoId: string,
     sistemaId: string,
     observacao?: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onAvancarStatusStapi: (
     pedidoId: string,
     proximoStatus: 'TRIAGEM' | 'APROVADO' | 'EM_COLETA',
     sistemaId?: string,
     observacao?: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onAtenderPedidoPeloAcervo: (
     pedidoId: string,
     cenaId: string,
     observacao?: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onAprovarLiberacaoPedido: (
     pedidoId: string,
     observacao?: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onRejeitarPedido: (
     pedidoId: string,
     motivo: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onIngerirCenaPedido: (
     pedidoId: string,
     dados: DadosIngestaoSimulada
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
 }
 
 type FiltroStatusFila =
@@ -208,6 +217,11 @@ export function CopeQueueView({
   sistemas,
   cenas,
   pedidos,
+  modoApi = false,
+  carregandoFila = false,
+  onRecarregarFila,
+  onSelecionarPedidoApi,
+  onConsultarOrdemZona3,
   onVoltarCatalogo,
   onVerAoiNoMapa,
   onAbrirCenaNoMapa,
@@ -256,6 +270,10 @@ export function CopeQueueView({
   const [erroRejeicao, setErroRejeicao] = useState<string | null>(null);
 
   const [modalIngestaoAberto, setModalIngestaoAberto] = useState(false);
+  const [acaoEmAndamento, setAcaoEmAndamento] = useState<string | null>(null);
+  const [ordemZona3, setOrdemZona3] = useState<StatusOrdemZona3DTO | null>(null);
+  const [erroOrdemZona3, setErroOrdemZona3] = useState<string | null>(null);
+  const [carregandoOrdemZona3, setCarregandoOrdemZona3] = useState(false);
 
   const usuariosPorId = useMemo(
     () => new Map(usuarios.map((u) => [u.id, u])),
@@ -481,6 +499,29 @@ export function CopeQueueView({
     setMotivoRejeicao('');
     setErroRejeicao(null);
     setModalIngestaoAberto(false);
+    setOrdemZona3(null);
+    setErroOrdemZona3(null);
+
+    if (modoApi && onSelecionarPedidoApi) {
+      onSelecionarPedidoApi(pedidoSelecionado.id);
+    }
+    if (
+      modoApi &&
+      onConsultarOrdemZona3 &&
+      (pedidoSelecionado.status === 'EM_COLETA' ||
+        Boolean(pedidoSelecionado.ordem_externa_zona3_id))
+    ) {
+      setCarregandoOrdemZona3(true);
+      onConsultarOrdemZona3(pedidoSelecionado.id)
+        .then((res) => {
+          if (res.ok && res.statusOrdem) {
+            setOrdemZona3(res.statusOrdem);
+          } else if (res.erro) {
+            setErroOrdemZona3(res.erro);
+          }
+        })
+        .finally(() => setCarregandoOrdemZona3(false));
+    }
 
     const recomendacao = avaliarEncaminhamentoSensor({
       pedido: pedidoSelecionado,
@@ -589,64 +630,101 @@ export function CopeQueueView({
     ? cenasPorId.get(cenaAcervoSelecionadaId)
     : undefined;
 
-  const handleConfirmarAprovarLiberacao = () => {
-    if (!pedidoSelecionado) return;
-    setErroLiberacao(null);
-    const res = onAprovarLiberacaoPedido(
-      pedidoSelecionado.id,
-      observacaoLiberacao.trim() || undefined
-    );
-    if (!res.ok) {
-      setErroLiberacao(res.erro ?? 'Não foi possível aprovar a liberação.');
-      return;
+  const handleAtualizarOrdemZona3 = async () => {
+    if (!pedidoSelecionado || !onConsultarOrdemZona3 || carregandoOrdemZona3) return;
+    setErroOrdemZona3(null);
+    setCarregandoOrdemZona3(true);
+    try {
+      const res = await onConsultarOrdemZona3(pedidoSelecionado.id);
+      if (!res.ok) {
+        setErroOrdemZona3(res.erro ?? 'Não foi possível consultar a ordem Zona 3.');
+        return;
+      }
+      setOrdemZona3(res.statusOrdem ?? null);
+    } finally {
+      setCarregandoOrdemZona3(false);
     }
-    setObservacaoLiberacao('');
   };
 
-  const handleConfirmarAtenderAcervo = () => {
-    if (!pedidoSelecionado) return;
+  const handleConfirmarAprovarLiberacao = async () => {
+    if (!pedidoSelecionado || acaoEmAndamento) return;
+    setErroLiberacao(null);
+    setAcaoEmAndamento('APROVAR_LIBERACAO');
+    try {
+      const res = await Promise.resolve(
+        onAprovarLiberacaoPedido(
+          pedidoSelecionado.id,
+          observacaoLiberacao.trim() || undefined
+        )
+      );
+      if (!res.ok) {
+        setErroLiberacao(res.erro ?? 'Não foi possível aprovar a liberação.');
+        return;
+      }
+      setObservacaoLiberacao('');
+    } finally {
+      setAcaoEmAndamento(null);
+    }
+  };
+
+  const handleConfirmarAtenderAcervo = async () => {
+    if (!pedidoSelecionado || acaoEmAndamento) return;
     setErroAcervo(null);
     if (!cenaAcervoSelecionadaId) {
       setErroAcervo('Selecione uma cena existente do acervo para vincular ao pedido.');
       return;
     }
-    const res = onAtenderPedidoPeloAcervo(
-      pedidoSelecionado.id,
-      cenaAcervoSelecionadaId,
-      observacaoAcervo.trim() || undefined
-    );
-    if (!res.ok) {
-      setErroAcervo(res.erro ?? 'Não foi possível atender pelo acervo.');
-      return;
+    setAcaoEmAndamento('ATENDER_ACERVO');
+    try {
+      const res = await Promise.resolve(
+        onAtenderPedidoPeloAcervo(
+          pedidoSelecionado.id,
+          cenaAcervoSelecionadaId,
+          observacaoAcervo.trim() || undefined
+        )
+      );
+      if (!res.ok) {
+        setErroAcervo(res.erro ?? 'Não foi possível atender pelo acervo.');
+        return;
+      }
+      setObservacaoAcervo('');
+    } finally {
+      setAcaoEmAndamento(null);
     }
-    setObservacaoAcervo('');
   };
 
-  const handleAplicarSistemaRecomendado = () => {
-    if (!pedidoSelecionado) return;
+  const handleAplicarSistemaRecomendado = async () => {
+    if (!pedidoSelecionado || acaoEmAndamento) return;
     setErroEsteira(null);
     if (!sistemaSelecionadoId) {
       setErroEsteira('Selecione um sistema espacial ativo antes de aplicar.');
       return;
     }
-    const res = onDefinirSistemaAtendimento(
-      pedidoSelecionado.id,
-      sistemaSelecionadoId,
-      observacaoEsteira.trim() ||
-        decisaoSensor?.parecerConsolidado ||
-        undefined
-    );
-    if (!res.ok) {
-      setErroEsteira(res.erro ?? 'Não foi possível definir o sistema de atendimento.');
-      return;
+    setAcaoEmAndamento('DEFINIR_SISTEMA');
+    try {
+      const res = await Promise.resolve(
+        onDefinirSistemaAtendimento(
+          pedidoSelecionado.id,
+          sistemaSelecionadoId,
+          observacaoEsteira.trim() ||
+            decisaoSensor?.parecerConsolidado ||
+            undefined
+        )
+      );
+      if (!res.ok) {
+        setErroEsteira(res.erro ?? 'Não foi possível definir o sistema de atendimento.');
+        return;
+      }
+      setObservacaoEsteira('');
+    } finally {
+      setAcaoEmAndamento(null);
     }
-    setObservacaoEsteira('');
   };
 
-  const handleAvancarEtapa = (
+  const handleAvancarEtapa = async (
     proximoStatus: 'TRIAGEM' | 'APROVADO' | 'EM_COLETA'
   ) => {
-    if (!pedidoSelecionado) return;
+    if (!pedidoSelecionado || acaoEmAndamento) return;
     setErroEsteira(null);
     if (
       (proximoStatus === 'APROVADO' || proximoStatus === 'EM_COLETA') &&
@@ -655,22 +733,29 @@ export function CopeQueueView({
       setErroEsteira('Selecione o sistema espacial ativo de atendimento para avançar.');
       return;
     }
-    const res = onAvancarStatusStapi(
-      pedidoSelecionado.id,
-      proximoStatus,
-      sistemaSelecionadoId || undefined,
-      observacaoEsteira.trim() || undefined
-    );
-    if (!res.ok) {
-      setErroEsteira(res.erro ?? 'Não foi possível avançar o status STAPI.');
-      return;
+    setAcaoEmAndamento(`AVANCAR_${proximoStatus}`);
+    try {
+      const res = await Promise.resolve(
+        onAvancarStatusStapi(
+          pedidoSelecionado.id,
+          proximoStatus,
+          sistemaSelecionadoId || undefined,
+          observacaoEsteira.trim() || undefined
+        )
+      );
+      if (!res.ok) {
+        setErroEsteira(res.erro ?? 'Não foi possível avançar o status STAPI.');
+        return;
+      }
+      setObservacaoEsteira('');
+    } finally {
+      setAcaoEmAndamento(null);
     }
-    setObservacaoEsteira('');
   };
 
-  const handleSubmitRepriorizacao = (ev: React.FormEvent) => {
+  const handleSubmitRepriorizacao = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!pedidoSelecionado) return;
+    if (!pedidoSelecionado || acaoEmAndamento) return;
     setErroPrioridade(null);
 
     if (novaPrioridade === pedidoSelecionado.prioridade) {
@@ -686,21 +771,28 @@ export function CopeQueueView({
       return;
     }
 
-    const res = onRepriorizarPedido(
-      pedidoSelecionado.id,
-      novaPrioridade,
-      justificativaPrioridade.trim()
-    );
-    if (!res.ok) {
-      setErroPrioridade(res.erro ?? 'Não foi possível repriorizar o pedido.');
-      return;
+    setAcaoEmAndamento('REPRIORIZAR');
+    try {
+      const res = await Promise.resolve(
+        onRepriorizarPedido(
+          pedidoSelecionado.id,
+          novaPrioridade,
+          justificativaPrioridade.trim()
+        )
+      );
+      if (!res.ok) {
+        setErroPrioridade(res.erro ?? 'Não foi possível repriorizar o pedido.');
+        return;
+      }
+      setJustificativaPrioridade('');
+    } finally {
+      setAcaoEmAndamento(null);
     }
-    setJustificativaPrioridade('');
   };
 
-  const handleSubmitRejeicao = (ev: React.FormEvent) => {
+  const handleSubmitRejeicao = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    if (!pedidoSelecionado) return;
+    if (!pedidoSelecionado || acaoEmAndamento) return;
     setErroRejeicao(null);
 
     if (motivoRejeicao.trim().length < 10) {
@@ -710,12 +802,19 @@ export function CopeQueueView({
       return;
     }
 
-    const res = onRejeitarPedido(pedidoSelecionado.id, motivoRejeicao.trim());
-    if (!res.ok) {
-      setErroRejeicao(res.erro ?? 'Não foi possível rejeitar o pedido.');
-      return;
+    setAcaoEmAndamento('REJEITAR');
+    try {
+      const res = await Promise.resolve(
+        onRejeitarPedido(pedidoSelecionado.id, motivoRejeicao.trim())
+      );
+      if (!res.ok) {
+        setErroRejeicao(res.erro ?? 'Não foi possível rejeitar o pedido.');
+        return;
+      }
+      setMotivoRejeicao('');
+    } finally {
+      setAcaoEmAndamento(null);
     }
-    setMotivoRejeicao('');
   };
 
   const historicoReverso = pedidoSelecionado
@@ -742,12 +841,28 @@ export function CopeQueueView({
               duplicadas e execute a ingestão simulada na esteira STAPI.
             </p>
           </div>
-          <div className="cope-header-note">
+          <div className="cope-header-note sidebar-header-actions">
+            {modoApi && onRecarregarFila && (
+              <button
+                type="button"
+                className="btn-card-action"
+                disabled={carregandoFila}
+                onClick={onRecarregarFila}
+              >
+                {carregandoFila ? 'Atualizando...' : 'Atualizar Fila'}
+              </button>
+            )}
             <span className="badge-eo badge-sensor">
               Operador: {usuarioAtual.nome} ({LABEL_PERFIL[usuarioAtual.perfil]})
             </span>
           </div>
         </header>
+
+        {modoApi && carregandoFila && (
+          <div className="sidebar-loading-pill" role="status">
+            Sincronizando Fila COPE com /api/v1/fila-cope...
+          </div>
+        )}
 
         <div className="orders-kpi-row">
           <div className="kpi-card">
@@ -1639,6 +1754,49 @@ export function CopeQueueView({
                       })
                     )}
                   </div>
+
+                  {modoApi &&
+                    (pedidoSelecionado.status === 'EM_COLETA' ||
+                      Boolean(pedidoSelecionado.ordem_externa_zona3_id)) && (
+                      <div className="inline-alert inline-alert-cyan">
+                        <div className="cope-section-header">
+                          <strong>Monitoramento da Ordem na Zona 3</strong>
+                          {onConsultarOrdemZona3 && (
+                            <button
+                              type="button"
+                              className="btn-card-action"
+                              disabled={carregandoOrdemZona3}
+                              onClick={() => void handleAtualizarOrdemZona3()}
+                            >
+                              {carregandoOrdemZona3
+                                ? 'Consultando...'
+                                : 'Atualizar Ordem Zona 3'}
+                            </button>
+                          )}
+                        </div>
+                        {erroOrdemZona3 && (
+                          <div className="muted-note">{erroOrdemZona3}</div>
+                        )}
+                        {ordemZona3 ? (
+                          <div className="muted-note mono">
+                            Ordem: {ordemZona3.ordem_externa_id} · STAPI:{' '}
+                            {ordemZona3.status_stapi} · Progresso:{' '}
+                            {ordemZona3.progresso_pct}%
+                            {ordemZona3.referencia_bruta_zona3
+                              ? ` · Ref. Zona 3: ${ordemZona3.referencia_bruta_zona3}`
+                              : ''}
+                          </div>
+                        ) : (
+                          !carregandoOrdemZona3 && (
+                            <div className="muted-note mono">
+                              ID Ordem Zona 3:{' '}
+                              {pedidoSelecionado.ordem_externa_zona3_id ??
+                                'aguardando consulta'}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    )}
 
                   {!finalizado && pedidoSelecionado.modalidade === 'NOVA_COLETA' && (
                     <div className="cope-stack">

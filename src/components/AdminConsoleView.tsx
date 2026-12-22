@@ -9,6 +9,11 @@ import {
   podeGerenciarContas,
   podeGerenciarSistemas,
 } from '../security/permissions';
+import type {
+  DecisaoAuditoriaApi,
+  HealthDetalhadoAdminOutDTO,
+  HigieneContasOutDTO,
+} from '../services/apiMappers';
 import { storageRepository } from '../services/storage';
 import type {
   ClassificacaoCena,
@@ -16,6 +21,8 @@ import type {
   EstadoAplicacao,
   PerfilUsuario,
   ResultadoAuditoria,
+  ResultadoOperacaoUI,
+  RetornoOperacaoUI,
   SeveridadeAlerta,
   StatusConta,
   TipoAlertaSeguranca,
@@ -71,51 +78,74 @@ export interface DadosFormularioSistemaAdmin {
   ativo: boolean;
 }
 
+export interface ResultadoRemocaoSistemaUI {
+  ok: boolean;
+  erro?: string;
+  requerConfirmacaoInativacao?: boolean;
+}
+
 interface AdminConsoleViewProps {
   usuarioAtual: Usuario | null;
   contaAtiva: boolean;
   estado: EstadoAplicacao;
+  modoApi?: boolean;
+  carregandoAdmin?: boolean;
+  higieneApi?: HigieneContasOutDTO | null;
+  healthDetalhadoApi?: HealthDetalhadoAdminOutDTO | null;
+  onRecarregarAdminApi?: () => Promise<void> | void;
+  onExportarLogsApi?: (
+    formato: 'json' | 'csv',
+    filtros: {
+      usuario_id?: string;
+      acao?: string;
+      decisao?: DecisaoAuditoriaApi;
+    }
+  ) => Promise<ResultadoOperacaoUI>;
+  onCarregarUsuariosHigieneApi?: (inativosHigiene: boolean) => Promise<void> | void;
   onVoltarCatalogo: () => void;
   onSalvarUsuario: (
     dados: DadosFormularioUsuarioAdmin,
     usuarioEditandoId?: string
-  ) => { ok: boolean; erro?: string };
-  onBloquearContaImediato: (usuarioAlvoId: string) => {
-    ok: boolean;
-    erro?: string;
-  };
-  onInativarConta: (usuarioAlvoId: string) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
+  onBloquearContaImediato: (usuarioAlvoId: string) => RetornoOperacaoUI;
+  onInativarConta: (usuarioAlvoId: string) => RetornoOperacaoUI;
   onReativarContaAuditada: (
     usuarioAlvoId: string,
     justificativa: string
-  ) => { ok: boolean; erro?: string };
-  onRemoverUsuarioSeguro: (usuarioAlvoId: string) => {
-    ok: boolean;
-    erro?: string;
-  };
+  ) => RetornoOperacaoUI;
+  onRemoverUsuarioSeguro: (usuarioAlvoId: string) => RetornoOperacaoUI;
   onSalvarSistema: (
     dados: DadosFormularioSistemaAdmin,
     sistemaEditandoId?: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onAlternarAtivoSistema: (
     sistemaId: string,
     novoAtivo: boolean
-  ) => { ok: boolean; erro?: string };
-  onRemoverSistemaSeguro: (sistemaId: string) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
+  onRemoverSistemaSeguro: (
+    sistemaId: string,
+    inativarSeVinculado?: boolean
+  ) => Promise<ResultadoRemocaoSistemaUI> | ResultadoRemocaoSistemaUI;
   onAlterarClassificacaoCena: (
     cenaId: string,
     novaClassificacao: ClassificacaoCena,
     motivo: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
   onAlternarResolucaoAlerta: (
     alertaId: string,
     resolvido: boolean
-  ) => { ok: boolean; erro?: string };
-  onExportarPacoteEtir: (alertaId: string) => {
-    ok: boolean;
-    erro?: string;
-    contexto?: ContextoEnriquecidoIncidenteETIR;
-  };
+  ) => RetornoOperacaoUI;
+  onExportarPacoteEtir: (alertaId: string) =>
+    | Promise<{
+        ok: boolean;
+        erro?: string;
+        contexto?: ContextoEnriquecidoIncidenteETIR;
+      }>
+    | {
+        ok: boolean;
+        erro?: string;
+        contexto?: ContextoEnriquecidoIncidenteETIR;
+      };
 }
 
 function isoParaInputData(iso: string): string {
@@ -202,6 +232,13 @@ export function AdminConsoleView({
   usuarioAtual,
   contaAtiva,
   estado,
+  modoApi = false,
+  carregandoAdmin = false,
+  higieneApi = null,
+  healthDetalhadoApi = null,
+  onRecarregarAdminApi,
+  onExportarLogsApi,
+  onCarregarUsuariosHigieneApi,
   onVoltarCatalogo,
   onSalvarUsuario,
   onBloquearContaImediato,
@@ -274,6 +311,14 @@ export function AdminConsoleView({
   const [formSistema, setFormSistema] = useState(FORM_SISTEMA_VAZIO);
   const [erroFormSistema, setErroFormSistema] = useState<string | null>(null);
   const [erroAcaoSistema, setErroAcaoSistema] = useState<string | null>(null);
+  const [sistemaConflitoRemocao, setSistemaConflitoRemocao] = useState<{
+    id: string;
+    sigla: string;
+    mensagem: string;
+  } | null>(null);
+  const [operacaoAdminEmCurso, setOperacaoAdminEmCurso] = useState<string | null>(
+    null
+  );
 
   // Health Check
   const [revalidacaoTick, setRevalidacaoTick] = useState(0);
@@ -599,33 +644,41 @@ export function AdminConsoleView({
     setFormUsuarioAberto(true);
   };
 
-  const handleSubmitUsuario = (ev: React.FormEvent) => {
+  const handleSubmitUsuario = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (operacaoAdminEmCurso) return;
     setErroFormUsuario(null);
+    setOperacaoAdminEmCurso('SALVAR_USUARIO');
 
-    const res = onSalvarUsuario(
-      {
-        nome: formUsuario.nome.trim(),
-        email: formUsuario.email.trim(),
-        orgao: formUsuario.orgao.trim(),
-        perfil: formUsuario.perfil,
-        status_conta: formUsuario.status_conta,
-        escopo_descoberta_restrita: formUsuario.escopo_descoberta_restrita,
-        ultimo_acesso_em: inputDataParaIso(formUsuario.ultimo_acesso_data),
-        cenas_restritas_autorizadas_ids:
-          formUsuario.cenas_restritas_autorizadas_ids,
-      },
-      usuarioEditandoId ?? undefined
-    );
+    try {
+      const res = await Promise.resolve(
+        onSalvarUsuario(
+          {
+            nome: formUsuario.nome.trim(),
+            email: formUsuario.email.trim(),
+            orgao: formUsuario.orgao.trim(),
+            perfil: formUsuario.perfil,
+            status_conta: formUsuario.status_conta,
+            escopo_descoberta_restrita: formUsuario.escopo_descoberta_restrita,
+            ultimo_acesso_em: inputDataParaIso(formUsuario.ultimo_acesso_data),
+            cenas_restritas_autorizadas_ids:
+              formUsuario.cenas_restritas_autorizadas_ids,
+          },
+          usuarioEditandoId ?? undefined
+        )
+      );
 
-    if (!res.ok) {
-      setErroFormUsuario(res.erro ?? 'Não foi possível salvar o usuário.');
-      return;
+      if (!res.ok) {
+        setErroFormUsuario(res.erro ?? 'Não foi possível salvar o usuário.');
+        return;
+      }
+
+      setFormUsuarioAberto(false);
+      setUsuarioEditandoId(null);
+      setFormUsuario(FORM_USUARIO_VAZIO);
+    } finally {
+      setOperacaoAdminEmCurso(null);
     }
-
-    setFormUsuarioAberto(false);
-    setUsuarioEditandoId(null);
-    setFormUsuario(FORM_USUARIO_VAZIO);
   };
 
   const handleToggleCenaAutorizada = (cenaId: string) => {
@@ -640,16 +693,24 @@ export function AdminConsoleView({
     });
   };
 
-  const handleConfirmarReativacao = (ev: React.FormEvent, userId: string) => {
+  const handleConfirmarReativacao = async (ev: React.FormEvent, userId: string) => {
     ev.preventDefault();
+    if (operacaoAdminEmCurso) return;
     setErroReativacao(null);
-    const res = onReativarContaAuditada(userId, justificativaReativacao.trim());
-    if (!res.ok) {
-      setErroReativacao(res.erro ?? 'Não foi possível reativar a conta.');
-      return;
+    setOperacaoAdminEmCurso(`REATIVAR_${userId}`);
+    try {
+      const res = await Promise.resolve(
+        onReativarContaAuditada(userId, justificativaReativacao.trim())
+      );
+      if (!res.ok) {
+        setErroReativacao(res.erro ?? 'Não foi possível reativar a conta.');
+        return;
+      }
+      setReativandoUsuarioId(null);
+      setJustificativaReativacao('');
+    } finally {
+      setOperacaoAdminEmCurso(null);
     }
-    setReativandoUsuarioId(null);
-    setJustificativaReativacao('');
   };
 
   const handleAbrirNovoSistema = () => {
@@ -678,42 +739,51 @@ export function AdminConsoleView({
     setFormSistemaAberto(true);
   };
 
-  const handleSubmitSistema = (ev: React.FormEvent) => {
+  const handleSubmitSistema = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (operacaoAdminEmCurso) return;
     setErroFormSistema(null);
+    setOperacaoAdminEmCurso('SALVAR_SISTEMA');
 
-    const resolucaoNum = Number(formSistema.resolucao_m);
-    const res = onSalvarSistema(
-      {
-        nome: formSistema.nome.trim(),
-        sigla: formSistema.sigla.trim().toUpperCase(),
-        tipo_sensor: formSistema.tipo_sensor,
-        operador: formSistema.operador.trim(),
-        resolucao_m: resolucaoNum,
-        banda_ou_espectro: formSistema.banda_ou_espectro.trim(),
-        ativo: formSistema.ativo,
-      },
-      sistemaEditandoId ?? undefined
-    );
-
-    if (!res.ok) {
-      setErroFormSistema(
-        res.erro ?? 'Não foi possível salvar o sistema espacial.'
+    try {
+      const resolucaoNum = Number(formSistema.resolucao_m);
+      const res = await Promise.resolve(
+        onSalvarSistema(
+          {
+            nome: formSistema.nome.trim(),
+            sigla: formSistema.sigla.trim().toUpperCase(),
+            tipo_sensor: formSistema.tipo_sensor,
+            operador: formSistema.operador.trim(),
+            resolucao_m: resolucaoNum,
+            banda_ou_espectro: formSistema.banda_ou_espectro.trim(),
+            ativo: formSistema.ativo,
+          },
+          sistemaEditandoId ?? undefined
+        )
       );
-      return;
-    }
 
-    setFormSistemaAberto(false);
-    setSistemaEditandoId(null);
-    setFormSistema(FORM_SISTEMA_VAZIO);
+      if (!res.ok) {
+        setErroFormSistema(
+          res.erro ?? 'Não foi possível salvar o sistema espacial.'
+        );
+        return;
+      }
+
+      setFormSistemaAberto(false);
+      setSistemaEditandoId(null);
+      setFormSistema(FORM_SISTEMA_VAZIO);
+    } finally {
+      setOperacaoAdminEmCurso(null);
+    }
   };
 
-  const handleSubmitReclassificacao = (
+  const handleSubmitReclassificacao = async (
     ev: React.FormEvent,
     cenaId: string,
     novaClassificacao: ClassificacaoCena
   ) => {
     ev.preventDefault();
+    if (operacaoAdminEmCurso) return;
     setErroReclass(null);
 
     const motivoLimpo = motivoReclass.trim();
@@ -724,36 +794,49 @@ export function AdminConsoleView({
       return;
     }
 
-    const res = onAlterarClassificacaoCena(
-      cenaId,
-      novaClassificacao,
-      motivoLimpo
-    );
-    if (!res.ok) {
-      setErroReclass(
-        res.erro ?? 'Não foi possível alterar a classificação da cena.'
+    setOperacaoAdminEmCurso(`RECLASS_${cenaId}`);
+    try {
+      const res = await Promise.resolve(
+        onAlterarClassificacaoCena(cenaId, novaClassificacao, motivoLimpo)
       );
-      return;
-    }
+      if (!res.ok) {
+        setErroReclass(
+          res.erro ?? 'Não foi possível alterar a classificação da cena.'
+        );
+        return;
+      }
 
-    setCenaReclassId(null);
-    setMotivoReclass('');
+      setCenaReclassId(null);
+      setMotivoReclass('');
+    } finally {
+      setOperacaoAdminEmCurso(null);
+    }
   };
 
-  const handleAcionarExportacaoEtir = (alertaId: string) => {
-    const res = onExportarPacoteEtir(alertaId);
-    if (!res.ok || !res.contexto) return;
-    setJsonEtirCopiado(false);
-    setPreviaPacoteEtir(res.contexto);
-    baixarPacoteJsonNoNavegador(
-      res.contexto.nomeArquivoSugerido,
-      res.contexto.pacote
-    );
+  const handleAcionarExportacaoEtir = async (alertaId: string) => {
+    if (operacaoAdminEmCurso) return;
+    setOperacaoAdminEmCurso(`ETIR_${alertaId}`);
+    try {
+      const res = await Promise.resolve(onExportarPacoteEtir(alertaId));
+      if (!res.ok || !res.contexto) return;
+      setJsonEtirCopiado(false);
+      setPreviaPacoteEtir(res.contexto);
+      baixarPacoteJsonNoNavegador(
+        res.contexto.nomeArquivoSugerido,
+        res.contexto.payloadOriginalApi ?? res.contexto.pacote
+      );
+    } finally {
+      setOperacaoAdminEmCurso(null);
+    }
   };
 
   const handleCopiarJsonEtir = async () => {
     if (!previaPacoteEtir) return;
-    const texto = JSON.stringify(previaPacoteEtir.pacote, null, 2);
+    const texto = JSON.stringify(
+      previaPacoteEtir.payloadOriginalApi ?? previaPacoteEtir.pacote,
+      null,
+      2
+    );
     try {
       if (
         navigator.clipboard &&
@@ -783,13 +866,24 @@ export function AdminConsoleView({
     setFiltroPerfilUsuario('TODOS');
     setBuscaUsuario('');
     setSubAbaAtiva('USUARIOS');
+    if (modoApi && onCarregarUsuariosHigieneApi) {
+      void onCarregarUsuariosHigieneApi(
+        filtro === 'CONTAS_INATIVAS' || filtro === 'INATIVAS_HABILITADAS'
+      );
+    }
   };
 
-  const handleBloquearTodasExpiradas = () => {
+  const handleBloquearTodasExpiradas = async () => {
+    if (operacaoAdminEmCurso) return;
     setErroAcaoUsuario(null);
-    for (const conta of higiene.inativasAindaHabilitadas) {
-      if (conta.id === usuarioAtual.id) continue;
-      onBloquearContaImediato(conta.id);
+    setOperacaoAdminEmCurso('BLOQUEAR_EXPIRADAS');
+    try {
+      for (const conta of higiene.inativasAindaHabilitadas) {
+        if (conta.id === usuarioAtual.id) continue;
+        await Promise.resolve(onBloquearContaImediato(conta.id));
+      }
+    } finally {
+      setOperacaoAdminEmCurso(null);
     }
   };
 
@@ -2158,13 +2252,23 @@ export function AdminConsoleView({
                                           : 'Bloqueio imediato auditado com alerta ETIR BLOQUEIO_CONTA'
                                     }
                                     onClick={() => {
+                                      if (operacaoAdminEmCurso) return;
                                       setErroAcaoUsuario(null);
-                                      const res = onBloquearContaImediato(u.id);
-                                      if (!res.ok) {
-                                        setErroAcaoUsuario(
-                                          res.erro ?? 'Falha ao bloquear conta.'
+                                      setOperacaoAdminEmCurso(`BLOQ_${u.id}`);
+                                      void Promise.resolve(
+                                        onBloquearContaImediato(u.id)
+                                      )
+                                        .then((res) => {
+                                          if (!res.ok) {
+                                            setErroAcaoUsuario(
+                                              res.erro ??
+                                                'Falha ao bloquear conta.'
+                                            );
+                                          }
+                                        })
+                                        .finally(() =>
+                                          setOperacaoAdminEmCurso(null)
                                         );
-                                      }
                                     }}
                                   >
                                     Bloquear
@@ -2186,13 +2290,21 @@ export function AdminConsoleView({
                                           : 'Alterar status da conta para INATIVA'
                                     }
                                     onClick={() => {
+                                      if (operacaoAdminEmCurso) return;
                                       setErroAcaoUsuario(null);
-                                      const res = onInativarConta(u.id);
-                                      if (!res.ok) {
-                                        setErroAcaoUsuario(
-                                          res.erro ?? 'Falha ao inativar conta.'
+                                      setOperacaoAdminEmCurso(`INAT_${u.id}`);
+                                      void Promise.resolve(onInativarConta(u.id))
+                                        .then((res) => {
+                                          if (!res.ok) {
+                                            setErroAcaoUsuario(
+                                              res.erro ??
+                                                'Falha ao inativar conta.'
+                                            );
+                                          }
+                                        })
+                                        .finally(() =>
+                                          setOperacaoAdminEmCurso(null)
                                         );
-                                      }
                                     }}
                                   >
                                     Inativar
@@ -2227,6 +2339,7 @@ export function AdminConsoleView({
                                           : 'Remover conta sem vínculos operacionais'
                                   }
                                   onClick={() => {
+                                    if (operacaoAdminEmCurso) return;
                                     setErroAcaoUsuario(null);
                                     if (
                                       !window.confirm(
@@ -2235,12 +2348,21 @@ export function AdminConsoleView({
                                     ) {
                                       return;
                                     }
-                                    const res = onRemoverUsuarioSeguro(u.id);
-                                    if (!res.ok) {
-                                      setErroAcaoUsuario(
-                                        res.erro ?? 'Falha ao remover conta.'
+                                    setOperacaoAdminEmCurso(`REM_USR_${u.id}`);
+                                    void Promise.resolve(
+                                      onRemoverUsuarioSeguro(u.id)
+                                    )
+                                      .then((res) => {
+                                        if (!res.ok) {
+                                          setErroAcaoUsuario(
+                                            res.erro ??
+                                              'Falha ao remover conta.'
+                                          );
+                                        }
+                                      })
+                                      .finally(() =>
+                                        setOperacaoAdminEmCurso(null)
                                       );
-                                    }
                                   }}
                                 >
                                   Remover
@@ -2339,6 +2461,49 @@ export function AdminConsoleView({
                 </div>
               )}
 
+              {sistemaConflitoRemocao && (
+                <div className="inline-alert inline-alert-amber" role="alert">
+                  <div>
+                    <strong>Remoção física bloqueada (409 Conflict):</strong>{' '}
+                    {sistemaConflitoRemocao.mensagem}
+                  </div>
+                  <div className="governance-actions">
+                    <button
+                      type="button"
+                      className="btn-primary-compact"
+                      disabled={Boolean(operacaoAdminEmCurso)}
+                      onClick={() => {
+                        setOperacaoAdminEmCurso(
+                          `INATIVAR_SYS_${sistemaConflitoRemocao.id}`
+                        );
+                        void Promise.resolve(
+                          onRemoverSistemaSeguro(sistemaConflitoRemocao.id, true)
+                        )
+                          .then((res) => {
+                            if (!res.ok) {
+                              setErroAcaoSistema(
+                                res.erro ?? 'Falha ao inativar sistema.'
+                              );
+                            } else {
+                              setSistemaConflitoRemocao(null);
+                            }
+                          })
+                          .finally(() => setOperacaoAdminEmCurso(null));
+                      }}
+                    >
+                      Inativar {sistemaConflitoRemocao.sigla} com Segurança
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-card-action"
+                      onClick={() => setSistemaConflitoRemocao(null)}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {formSistemaAberto && (
                 <form
                   className="admin-crud-form"
@@ -2391,6 +2556,7 @@ export function AdminConsoleView({
                         className="eo-input mono"
                         placeholder="Ex.: SAR-X2"
                         value={formSistema.sigla}
+                        disabled={modoApi && Boolean(sistemaEditandoId)}
                         onChange={(e) =>
                           setFormSistema((p) => ({
                             ...p,
@@ -2542,10 +2708,16 @@ export function AdminConsoleView({
                   </thead>
                   <tbody>
                     {estado.sistemas.map((sys) => {
-                      const vinc = vinculosSistemaPorId.get(sys.id) ?? {
-                        cenas: 0,
-                        pedidos: 0,
-                      };
+                      const vinc =
+                        modoApi && sys.cenas_vinculadas_api !== undefined
+                          ? {
+                              cenas: sys.cenas_vinculadas_api,
+                              pedidos: sys.pedidos_vinculados_api ?? 0,
+                            }
+                          : (vinculosSistemaPorId.get(sys.id) ?? {
+                              cenas: 0,
+                              pedidos: 0,
+                            });
                       const temVinculos = vinc.cenas > 0 || vinc.pedidos > 0;
 
                       return (
@@ -2609,14 +2781,20 @@ export function AdminConsoleView({
                               <button
                                 type="button"
                                 className="btn-danger-outline"
-                                disabled={temVinculos}
+                                disabled={
+                                  (!modoApi && temVinculos) ||
+                                  Boolean(operacaoAdminEmCurso)
+                                }
                                 title={
                                   temVinculos
-                                    ? `Remoção segura bloqueada: ${vinc.cenas} cena(s) e ${vinc.pedidos} pedido(s) referenciam este sistema. Utilize Inativar.`
+                                    ? modoApi
+                                      ? `Sistema possui ${vinc.cenas} cena(s) e ${vinc.pedidos} pedido(s). O backend retornará 409 com opção de inativação segura.`
+                                      : `Remoção segura bloqueada: ${vinc.cenas} cena(s) e ${vinc.pedidos} pedido(s) referenciam este sistema. Utilize Inativar.`
                                     : 'Remover sistema espacial sem vínculos'
                                 }
                                 onClick={() => {
                                   setErroAcaoSistema(null);
+                                  setSistemaConflitoRemocao(null);
                                   if (
                                     !window.confirm(
                                       `Confirma remover o sistema "${sys.sigla} — ${sys.nome}"?`
@@ -2624,12 +2802,30 @@ export function AdminConsoleView({
                                   ) {
                                     return;
                                   }
-                                  const res = onRemoverSistemaSeguro(sys.id);
-                                  if (!res.ok) {
-                                    setErroAcaoSistema(
-                                      res.erro ?? 'Falha ao remover sistema.'
+                                  setOperacaoAdminEmCurso(`REMOVER_SYS_${sys.id}`);
+                                  void Promise.resolve(
+                                    onRemoverSistemaSeguro(sys.id, false)
+                                  )
+                                    .then((res) => {
+                                      if (!res.ok) {
+                                        if (res.requerConfirmacaoInativacao) {
+                                          setSistemaConflitoRemocao({
+                                            id: sys.id,
+                                            sigla: sys.sigla,
+                                            mensagem:
+                                              res.erro ??
+                                              'Sistema possui vínculos ativos. Deseja inativar com segurança?',
+                                          });
+                                        } else {
+                                          setErroAcaoSistema(
+                                            res.erro ?? 'Falha ao remover sistema.'
+                                          );
+                                        }
+                                      }
+                                    })
+                                    .finally(() =>
+                                      setOperacaoAdminEmCurso(null)
                                     );
-                                  }
                                 }}
                               >
                                 Remover
@@ -2646,7 +2842,7 @@ export function AdminConsoleView({
           </div>
         )}
 
-        {/* Rodapé — Card Discreto de Health Check (verificarSaude) */}
+        {/* Rodapé — Card Discreto de Health Check */}
         <footer
           className="admin-health-footer"
           aria-label="Status do Protótipo e Health Check"
@@ -2654,44 +2850,131 @@ export function AdminConsoleView({
           <div className="admin-health-top">
             <div className="admin-health-title-row">
               <span className="admin-health-label">
-                Status do Protótipo / Health Check
+                Status {modoApi ? 'da API / Health Detalhado' : 'do Protótipo / Health Check'}
               </span>
               <span
                 className={`status-pill ${
-                  saude.storage_disponivel
-                    ? 'status-pill-ativa'
-                    : 'status-pill-bloqueada'
+                  modoApi
+                    ? healthDetalhadoApi?.status === 'ok'
+                      ? 'status-pill-ativa'
+                      : 'status-pill-inativa'
+                    : saude.storage_disponivel
+                      ? 'status-pill-ativa'
+                      : 'status-pill-bloqueada'
                 }`}
               >
-                {saude.storage_disponivel
-                  ? 'localStorage DISPONÍVEL'
-                  : 'localStorage INDISPONÍVEL'}
+                {modoApi
+                  ? healthDetalhadoApi
+                    ? `API ${healthDetalhadoApi.status.toUpperCase()}`
+                    : 'AGUARDANDO HEALTH'
+                  : saude.storage_disponivel
+                    ? 'localStorage DISPONÍVEL'
+                    : 'localStorage INDISPONÍVEL'}
               </span>
               <code className="mono admin-muted-small">
-                {saude.chave_storage} · Schema v{saude.versao_schema}
+                {modoApi
+                  ? `Modos: ${
+                      healthDetalhadoApi
+                        ? Object.entries(healthDetalhadoApi.modos_operacao)
+                            .map(([k, v]) => `${k}=${v}`)
+                            .join(' · ')
+                        : 'carregando...'
+                    }`
+                  : `${saude.chave_storage} · Schema v${saude.versao_schema}`}
               </code>
             </div>
 
             <button
               type="button"
               className="btn-card-action"
-              onClick={() => setRevalidacaoTick((n) => n + 1)}
+              disabled={carregandoAdmin}
+              onClick={() => {
+                if (modoApi && onRecarregarAdminApi) {
+                  void onRecarregarAdminApi();
+                } else {
+                  setRevalidacaoTick((n) => n + 1);
+                }
+              }}
             >
-              Revalidar
+              {carregandoAdmin ? 'Revalidando...' : 'Revalidar'}
             </button>
           </div>
 
           <div className="admin-health-metrics mono">
-            <span>Uso: {formatarBytesStorage(saude.bytes_utilizados)} ({saude.bytes_utilizados} B)</span>
-            <span>Usuários: {saude.total_usuarios}</span>
-            <span>Sistemas: {saude.total_sistemas}</span>
-            <span>Cenas STAC: {saude.total_cenas}</span>
-            <span>Pedidos STAPI: {saude.total_pedidos}</span>
-            <span>Entregas: {estado.entregas.length}</span>
-            <span>Logs: {saude.total_logs}/500</span>
-            <span>Alertas abertos: {saude.total_alertas_abertos} ({estado.alertas.length} total)</span>
-            <span>Verificado: {formatarDataHoraPtBr(saude.verificado_em)}</span>
+            {modoApi && healthDetalhadoApi ? (
+              <>
+                <span>Usuários: {estado.usuarios.length}</span>
+                <span>Sistemas: {estado.sistemas.length}</span>
+                <span>Cenas STAC: {estado.cenas.length}</span>
+                <span>Pedidos STAPI: {estado.pedidos.length}</span>
+                <span>Logs: {estado.logs.length}</span>
+                <span>Alertas abertos: {alertasAbertos.length} ({estado.alertas.length} total)</span>
+                {higieneApi && (
+                  <span>
+                    Higiene (&gt;90d): {higieneApi.contas_ativas_sem_acesso_90d_count} · ADMINs: {higieneApi.admins_ativos_count}
+                  </span>
+                )}
+                <span>Verificado: {formatarDataHoraPtBr(healthDetalhadoApi.verificado_em_utc)}</span>
+              </>
+            ) : (
+              <>
+                <span>Uso: {formatarBytesStorage(saude.bytes_utilizados)} ({saude.bytes_utilizados} B)</span>
+                <span>Usuários: {saude.total_usuarios}</span>
+                <span>Sistemas: {saude.total_sistemas}</span>
+                <span>Cenas STAC: {saude.total_cenas}</span>
+                <span>Pedidos STAPI: {saude.total_pedidos}</span>
+                <span>Entregas: {estado.entregas.length}</span>
+                <span>Logs: {saude.total_logs}/500</span>
+                <span>Alertas abertos: {saude.total_alertas_abertos} ({estado.alertas.length} total)</span>
+                <span>Verificado: {formatarDataHoraPtBr(saude.verificado_em)}</span>
+              </>
+            )}
           </div>
+
+          {modoApi && onExportarLogsApi && (
+            <div className="admin-banner-actions">
+              <button
+                type="button"
+                className="btn-card-action"
+                onClick={() =>
+                  void onExportarLogsApi('json', {
+                    usuario_id:
+                      filtroAtorLog !== 'TODOS' ? filtroAtorLog : undefined,
+                    acao: filtroAcaoLog !== 'TODAS' ? filtroAcaoLog : undefined,
+                    decisao:
+                      filtroResultadoLog === 'SUCESSO'
+                        ? 'PERMITIDO'
+                        : filtroResultadoLog === 'NEGADO' ||
+                            filtroResultadoLog === 'BLOQUEADO'
+                          ? 'NEGADO'
+                          : undefined,
+                  })
+                }
+              >
+                Exportar Logs (JSON)
+              </button>
+              <button
+                type="button"
+                className="btn-card-action"
+                onClick={() =>
+                  void onExportarLogsApi('csv', {
+                    usuario_id:
+                      filtroAtorLog !== 'TODOS' ? filtroAtorLog : undefined,
+                    acao: filtroAcaoLog !== 'TODAS' ? filtroAcaoLog : undefined,
+                    decisao:
+                      filtroResultadoLog === 'SUCESSO'
+                        ? 'PERMITIDO'
+                        : filtroResultadoLog === 'NEGADO' ||
+                            filtroResultadoLog === 'BLOQUEADO'
+                          ? 'NEGADO'
+                          : undefined,
+                  })
+                }
+              >
+                Exportar Logs (CSV)
+              </button>
+            </div>
+          )}
 
           <p className="admin-health-disclaimer">
             <strong>Ambiente simulado localmente (Fase 1):</strong> todos os
@@ -2818,7 +3101,11 @@ export function AdminConsoleView({
               <div className="filter-group">
                 <span className="filter-label">JSON Completo (ETIR)</span>
                 <pre className="etir-json-preview mono">
-                  {JSON.stringify(previaPacoteEtir.pacote, null, 2)}
+                  {JSON.stringify(
+                    previaPacoteEtir.payloadOriginalApi ?? previaPacoteEtir.pacote,
+                    null,
+                    2
+                  )}
                 </pre>
               </div>
             </div>
@@ -2837,7 +3124,7 @@ export function AdminConsoleView({
                 onClick={() =>
                   baixarPacoteJsonNoNavegador(
                     previaPacoteEtir.nomeArquivoSugerido,
-                    previaPacoteEtir.pacote
+                    previaPacoteEtir.payloadOriginalApi ?? previaPacoteEtir.pacote
                   )
                 }
               >

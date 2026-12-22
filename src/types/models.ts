@@ -23,6 +23,13 @@ export type ModoExibicaoCena = 'COMPLETO' | 'DESCOBERTA_RESTRITA' | 'OCULTO';
 /** Ordem padrão STAC: [minLon, minLat, maxLon, maxLat] (WGS84 / EPSG:4326). */
 export type BBox = [number, number, number, number];
 
+export interface ResultadoOperacaoUI {
+  ok: boolean;
+  erro?: string;
+}
+
+export type RetornoOperacaoUI = Promise<ResultadoOperacaoUI> | ResultadoOperacaoUI;
+
 export interface Usuario {
   id: string;
   nome: string;
@@ -35,6 +42,8 @@ export interface Usuario {
   cenas_restritas_autorizadas_ids: string[];
   ultimo_acesso_em: string; // ISO-8601
   criado_em: string; // ISO-8601
+  dias_sem_acesso_api?: number | null;
+  inativo_por_tempo_api?: boolean;
 }
 
 export interface SistemaEspacial {
@@ -48,6 +57,9 @@ export interface SistemaEspacial {
   ativo: boolean;
   criado_por: string;
   criado_em: string;
+  cenas_vinculadas_api?: number;
+  pedidos_vinculados_api?: number;
+  suporta_nova_coleta_api?: boolean;
 }
 
 /** Asset STAC compatível com a extensão STAC File Info (`file:checksum`). */
@@ -199,6 +211,17 @@ export interface PedidoImageamento {
   criado_em: string; // ISO-8601
   atualizado_em: string; // ISO-8601
   historico: EventoRastreabilidade[];
+  possui_cobertura_acervo_oculta?: boolean;
+  ordem_externa_zona3_id?: string | null;
+  possui_demanda_concorrente?: boolean;
+  motivo_rejeicao_api?: string | null;
+  pedidos_concorrentes_api?: Array<{
+    id: string;
+    protocolo: string;
+    status: StatusPedido;
+    prioridade: PrioridadePedido;
+    orgao_demandante: string;
+  }>;
 }
 
 export type ModalEntrega = 'DOWNLOAD_COMPLETO' | 'CLIP_AND_SHIP' | 'FTP';
@@ -264,18 +287,21 @@ export interface AlertaSeguranca {
   resolvido: boolean;
   resolvido_em?: string;
   resolvido_por?: string;
+  codigo_incidente?: string;
+  status_api?: 'ABERTO' | 'EM_ANALISE' | 'EXPORTADO_ETIR' | 'ENCERRADO';
+  ip_origem?: string | null;
 }
 
 /** Estrutura exportada pelo botão "Exportar Pacote de Incidente (JSON/ETIR)". */
 export interface PacoteIncidenteETIR {
-  schema_versao: 'etir-cope-1.0';
+  schema_versao: 'etir-cope-1.0' | (string & {});
   gerado_em: string; // ISO-8601
   gerado_por: {
     id: string;
     nome: string;
     perfil: PerfilUsuario;
   };
-  ambiente: 'PROTOTIPO_LOCAL';
+  ambiente: 'PROTOTIPO_LOCAL' | (string & {});
   alerta: AlertaSeguranca;
   ator?: Pick<
     Usuario,

@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import type {
+  EstimativaEntregaOutDTO,
+  JobEntregaOutDTO,
+  PerfilEntregaApi,
+} from '../services/apiMappers';
+import type {
   BBox,
   CenaSTAC,
   ModalEntrega,
@@ -22,6 +27,8 @@ export interface ParametrosExecucaoEntrega {
   tamanhoMb: number;
   bboxRecorte?: BBox;
   destinoFtpLabel?: string;
+  destinoSftpReferencia?: string;
+  perfilEntrega?: PerfilEntregaApi;
 }
 
 export interface ResultadoExecucaoEntrega {
@@ -29,6 +36,11 @@ export interface ResultadoExecucaoEntrega {
   registro?: RegistroEntrega;
   alertaPicoGerado?: boolean;
   motivoErro?: string;
+  protocoloEntrega?: string;
+  marcaDaguaId?: string;
+  expiraEmUtc?: string | null;
+  sha256Verificado?: string | null;
+  nomeArquivoBaixado?: string | null;
 }
 
 interface DeliveryModalProps {
@@ -41,8 +53,22 @@ interface DeliveryModalProps {
   podeBaixar: boolean;
   podeRecortar: boolean;
   podeFtp: boolean;
+  modoApi?: boolean;
+  jobsRecentesCenaApi?: JobEntregaOutDTO[];
+  onEstimarEntregaApi?: (
+    params: {
+      cenaId: string;
+      modalidade: ModalEntrega;
+      perfilEntrega: PerfilEntregaApi;
+      bboxRecorte?: BBox;
+    },
+    signal?: AbortSignal
+  ) => Promise<EstimativaEntregaOutDTO>;
+  onBaixarJobExistenteApi?: (job: JobEntregaOutDTO) => Promise<ResultadoExecucaoEntrega>;
   onFechar: () => void;
-  onExecutarEntrega: (params: ParametrosExecucaoEntrega) => ResultadoExecucaoEntrega;
+  onExecutarEntrega: (
+    params: ParametrosExecucaoEntrega
+  ) => Promise<ResultadoExecucaoEntrega> | ResultadoExecucaoEntrega;
 }
 
 const CANAIS_SFTP_SIMULADOS = [
@@ -68,18 +94,32 @@ export function DeliveryModal({
   podeBaixar,
   podeRecortar,
   podeFtp,
+  modoApi = false,
+  jobsRecentesCenaApi = [],
+  onEstimarEntregaApi,
+  onBaixarJobExistenteApi,
   onFechar,
   onExecutarEntrega,
 }: DeliveryModalProps) {
   const [modoAtivo, setModoAtivo] = useState<ModalEntrega>('DOWNLOAD_COMPLETO');
+  const [perfilEntrega, setPerfilEntrega] =
+    useState<PerfilEntregaApi>('OPERACIONAL_COG_16BIT');
   const [origemRecorte, setOrigemRecorte] = useState<'AOI' | 'SUB_RETANGULO'>('AOI');
   const [percentualSubRetangulo, setPercentualSubRetangulo] = useState(35);
   const [canalFtpId, setCanalFtpId] = useState<string>(CANAIS_SFTP_SIMULADOS[0].id);
   const [copiadoSha, setCopiadoSha] = useState(false);
+  const [executandoEntrega, setExecutandoEntrega] = useState(false);
+  const [erroEntrega, setErroEntrega] = useState<string | null>(null);
+  const [estimativaApi, setEstimativaApi] = useState<EstimativaEntregaOutDTO | null>(null);
   const [comprovante, setComprovante] = useState<{
     registro: RegistroEntrega;
     alertaPicoGerado: boolean;
     destinoSimulado: string;
+    protocoloEntrega?: string;
+    marcaDaguaId?: string;
+    expiraEmUtc?: string | null;
+    sha256Verificado?: string | null;
+    nomeArquivoBaixado?: string | null;
   } | null>(null);
 
   const intersecaoAoi = useMemo(() => {
@@ -90,10 +130,14 @@ export function DeliveryModal({
   useEffect(() => {
     if (!aberto || !cena) return;
     setModoAtivo(cena.tipo_sensor === 'SAR' ? 'CLIP_AND_SHIP' : 'DOWNLOAD_COMPLETO');
+    setPerfilEntrega('OPERACIONAL_COG_16BIT');
     setOrigemRecorte(intersecaoAoi ? 'AOI' : 'SUB_RETANGULO');
     setPercentualSubRetangulo(35);
     setCanalFtpId(CANAIS_SFTP_SIMULADOS[0].id);
     setCopiadoSha(false);
+    setExecutandoEntrega(false);
+    setErroEntrega(null);
+    setEstimativaApi(null);
     setComprovante(null);
   }, [aberto, cena?.id, intersecaoAoi]);
 
@@ -116,6 +160,45 @@ export function DeliveryModal({
         : gerarSubRetanguloPorPercentualArea(cena.bbox, percentualSubRetangulo);
     return calcularEstimativaRecorte(cena, bboxAlvo);
   }, [cena, origemRecorte, intersecaoAoi, percentualSubRetangulo]);
+
+  // Estimativa dinâmica no backend (POST /api/v1/entregas/estimar) no modo API
+  useEffect(() => {
+    if (!modoApi || !onEstimarEntregaApi || !aberto || !cena) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      onEstimarEntregaApi(
+        {
+          cenaId: cena.id,
+          modalidade: modoAtivo,
+          perfilEntrega,
+          bboxRecorte:
+            modoAtivo === 'CLIP_AND_SHIP' ? estimativaRecorte?.bboxEfetivo : undefined,
+        },
+        controller.signal
+      )
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setEstimativaApi(res);
+          }
+        })
+        .catch(() => {
+          // Mantém cálculo local de referência em caso de indisponibilidade transitória
+        });
+    }, 220);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    modoApi,
+    onEstimarEntregaApi,
+    aberto,
+    cena?.id,
+    modoAtivo,
+    perfilEntrega,
+    estimativaRecorte?.bboxEfetivo,
+  ]);
 
   if (!aberto || !cena) return null;
 
@@ -145,51 +228,128 @@ export function DeliveryModal({
     }
   };
 
-  const dispararModo = (modalidade: ModalEntrega) => {
-    if (modalidade === 'DOWNLOAD_COMPLETO') {
-      const res = onExecutarEntrega({
-        modalidade,
-        tamanhoMb: cena.tamanho_mb,
-      });
-      if (res.ok && res.registro) {
-        setComprovante({
-          registro: res.registro,
-          alertaPicoGerado: Boolean(res.alertaPicoGerado),
-          destinoSimulado: cena.assets.visual.href,
-        });
-      }
-      return;
-    }
+  const dispararModo = async (modalidade: ModalEntrega) => {
+    if (executandoEntrega) return;
+    setErroEntrega(null);
+    setExecutandoEntrega(true);
 
-    if (modalidade === 'CLIP_AND_SHIP' && estimativaRecorte) {
-      const res = onExecutarEntrega({
-        modalidade,
-        tamanhoMb: estimativaRecorte.tamanhoRecorteMb,
-        bboxRecorte: estimativaRecorte.bboxEfetivo,
-      });
-      if (res.ok && res.registro) {
-        setComprovante({
-          registro: res.registro,
-          alertaPicoGerado: Boolean(res.alertaPicoGerado),
-          destinoSimulado: `local-mock://clip-and-ship/${cena.stac_id}_recorte.tif`,
-        });
+    try {
+      if (modalidade === 'DOWNLOAD_COMPLETO') {
+        const res = await Promise.resolve(
+          onExecutarEntrega({
+            modalidade,
+            tamanhoMb: cena.tamanho_mb,
+            perfilEntrega,
+          })
+        );
+        if (!res.ok) {
+          setErroEntrega(res.motivoErro ?? 'Não foi possível concluir a entrega.');
+          return;
+        }
+        if (res.registro) {
+          setComprovante({
+            registro: res.registro,
+            alertaPicoGerado: Boolean(res.alertaPicoGerado),
+            destinoSimulado: res.nomeArquivoBaixado ?? cena.assets.visual.href,
+            protocoloEntrega: res.protocoloEntrega,
+            marcaDaguaId: res.marcaDaguaId,
+            expiraEmUtc: res.expiraEmUtc,
+            sha256Verificado: res.sha256Verificado,
+            nomeArquivoBaixado: res.nomeArquivoBaixado,
+          });
+        }
+        return;
       }
-      return;
-    }
 
-    if (modalidade === 'FTP') {
-      const res = onExecutarEntrega({
-        modalidade,
-        tamanhoMb: cena.tamanho_mb,
-        destinoFtpLabel: canalFtpSelecionado.label,
-      });
-      if (res.ok && res.registro) {
+      if (modalidade === 'CLIP_AND_SHIP' && estimativaRecorte) {
+        const res = await Promise.resolve(
+          onExecutarEntrega({
+            modalidade,
+            tamanhoMb: estimativaRecorte.tamanhoRecorteMb,
+            bboxRecorte: estimativaRecorte.bboxEfetivo,
+            perfilEntrega,
+          })
+        );
+        if (!res.ok) {
+          setErroEntrega(res.motivoErro ?? 'Não foi possível concluir o recorte.');
+          return;
+        }
+        if (res.registro) {
+          setComprovante({
+            registro: res.registro,
+            alertaPicoGerado: Boolean(res.alertaPicoGerado),
+            destinoSimulado:
+              res.nomeArquivoBaixado ??
+              `local-mock://clip-and-ship/${cena.stac_id}_recorte.tif`,
+            protocoloEntrega: res.protocoloEntrega,
+            marcaDaguaId: res.marcaDaguaId,
+            expiraEmUtc: res.expiraEmUtc,
+            sha256Verificado: res.sha256Verificado,
+            nomeArquivoBaixado: res.nomeArquivoBaixado,
+          });
+        }
+        return;
+      }
+
+      if (modalidade === 'FTP') {
+        const res = await Promise.resolve(
+          onExecutarEntrega({
+            modalidade,
+            tamanhoMb: cena.tamanho_mb,
+            destinoFtpLabel: canalFtpSelecionado.label,
+            destinoSftpReferencia: canalFtpSelecionado.id,
+            perfilEntrega,
+          })
+        );
+        if (!res.ok) {
+          setErroEntrega(
+            res.motivoErro ?? 'Não foi possível enfileirar a transferência assíncrona.'
+          );
+          return;
+        }
+        if (res.registro) {
+          setComprovante({
+            registro: res.registro,
+            alertaPicoGerado: Boolean(res.alertaPicoGerado),
+            destinoSimulado: modoApi
+              ? `staging-sftp:${canalFtpSelecionado.id}`
+              : `${canalFtpSelecionado.destinoUri}/${cena.stac_id}.tif`,
+            protocoloEntrega: res.protocoloEntrega,
+            marcaDaguaId: res.marcaDaguaId,
+            expiraEmUtc: res.expiraEmUtc,
+            sha256Verificado: res.sha256Verificado,
+          });
+        }
+      }
+    } finally {
+      setExecutandoEntrega(false);
+    }
+  };
+
+  const handleBaixarJobExistente = async (job: JobEntregaOutDTO) => {
+    if (!onBaixarJobExistenteApi || executandoEntrega) return;
+    setErroEntrega(null);
+    setExecutandoEntrega(true);
+    try {
+      const res = await onBaixarJobExistenteApi(job);
+      if (!res.ok) {
+        setErroEntrega(res.motivoErro ?? 'Falha ao baixar pacote de entrega.');
+        return;
+      }
+      if (res.registro) {
         setComprovante({
           registro: res.registro,
           alertaPicoGerado: Boolean(res.alertaPicoGerado),
-          destinoSimulado: `${canalFtpSelecionado.destinoUri}/${cena.stac_id}.tif`,
+          destinoSimulado: res.nomeArquivoBaixado ?? job.protocolo_entrega,
+          protocoloEntrega: res.protocoloEntrega ?? job.protocolo_entrega,
+          marcaDaguaId: res.marcaDaguaId ?? job.marca_dagua_rastreio_id,
+          expiraEmUtc: res.expiraEmUtc ?? job.expira_em_utc,
+          sha256Verificado: res.sha256Verificado,
+          nomeArquivoBaixado: res.nomeArquivoBaixado,
         });
       }
+    } finally {
+      setExecutandoEntrega(false);
     }
   };
 
@@ -253,6 +413,36 @@ export function DeliveryModal({
             </div>
           )}
 
+          {modoApi && (
+            <div className="filter-group">
+              <label htmlFor="perfil-entrega-select" className="filter-label">
+                Perfil técnico do produto (API)
+              </label>
+              <select
+                id="perfil-entrega-select"
+                className="eo-select"
+                value={perfilEntrega}
+                disabled={executandoEntrega}
+                onChange={(e) =>
+                  setPerfilEntrega(e.target.value as PerfilEntregaApi)
+                }
+              >
+                <option value="OPERACIONAL_COG_16BIT">
+                  OPERACIONAL_COG_16BIT — Produto leve otimizado (Zona 2)
+                </option>
+                <option value="TECNICO_COMPLETO_SLC">
+                  TECNICO_COMPLETO_SLC — Produto técnico completo (Zona 3)
+                </option>
+              </select>
+            </div>
+          )}
+
+          {erroEntrega && (
+            <div className="inline-alert inline-alert-error" role="alert">
+              {erroEntrega}
+            </div>
+          )}
+
           {/* Abas dos 3 modos de entrega */}
           <div className="delivery-tabs" role="tablist" aria-label="Modos de entrega">
             <button
@@ -313,10 +503,14 @@ export function DeliveryModal({
                 <button
                   type="button"
                   className="btn-primary-solid"
-                  disabled={!podeBaixar}
-                  onClick={() => dispararModo('DOWNLOAD_COMPLETO')}
+                  disabled={!podeBaixar || executandoEntrega}
+                  onClick={() => void dispararModo('DOWNLOAD_COMPLETO')}
                 >
-                  Baixar Cena Completa Simulada ({cena.tamanho_mb.toFixed(1)} MB)
+                  {executandoEntrega
+                    ? 'Preparando pacote e validando SHA-256...'
+                    : modoApi
+                      ? `Preparar e Baixar Pacote (${estimativaApi ? `${estimativaApi.tamanho_estimado_mb} MB` : `${cena.tamanho_mb.toFixed(1)} MB`})`
+                      : `Baixar Cena Completa Simulada (${cena.tamanho_mb.toFixed(1)} MB)`}
                 </button>
               </div>
             </div>
@@ -439,10 +633,12 @@ export function DeliveryModal({
                 <button
                   type="button"
                   className="btn-primary-solid"
-                  disabled={!podeRecortar}
-                  onClick={() => dispararModo('CLIP_AND_SHIP')}
+                  disabled={!podeRecortar || executandoEntrega}
+                  onClick={() => void dispararModo('CLIP_AND_SHIP')}
                 >
-                  Gerar e Baixar Recorte ({estimativaRecorte.tamanhoRecorteMb.toFixed(1)} MB)
+                  {executandoEntrega
+                    ? 'Preparando recorte e validando SHA-256...'
+                    : `Gerar e Baixar Recorte (${estimativaApi ? `${estimativaApi.tamanho_estimado_mb} MB` : `${estimativaRecorte.tamanhoRecorteMb.toFixed(1)} MB`})`}
                 </button>
               </div>
             </div>
@@ -493,10 +689,12 @@ export function DeliveryModal({
                 <button
                   type="button"
                   className="btn-primary-solid"
-                  disabled={!podeFtp}
-                  onClick={() => dispararModo('FTP')}
+                  disabled={!podeFtp || executandoEntrega}
+                  onClick={() => void dispararModo('FTP')}
                 >
-                  Enfileirar Transferência Assíncrona (FTP/SFTP)
+                  {executandoEntrega
+                    ? 'Enfileirando transferência...'
+                    : 'Enfileirar Transferência Assíncrona (FTP/SFTP)'}
                 </button>
               </div>
             </div>
@@ -518,8 +716,12 @@ export function DeliveryModal({
           {comprovante && (
             <div className="delivery-receipt-card" role="status">
               <div className="details-badges-row">
-                <span className="badge-eo badge-open">ENTREGA SIMULADA REGISTRADA</span>
-                <span className="badge-eo badge-protocolo mono">{comprovante.registro.id}</span>
+                <span className="badge-eo badge-open">
+                  {modoApi ? 'ENTREGA VERIFICADA (API)' : 'ENTREGA SIMULADA REGISTRADA'}
+                </span>
+                <span className="badge-eo badge-protocolo mono">
+                  {comprovante.protocoloEntrega ?? comprovante.registro.id}
+                </span>
               </div>
               <p className="delivery-receipt-text">
                 <strong>{LABEL_MODAL_ENTREGA[comprovante.registro.modalidade]}</strong> registrada em{' '}
@@ -527,8 +729,17 @@ export function DeliveryModal({
                 <strong>{formatarVolumeMbGb(comprovante.registro.tamanho_mb)}</strong>.
               </p>
               <div className="muted-note mono">
-                Origem/Fila simulada: {comprovante.destinoSimulado}
+                Origem/Fila: {comprovante.destinoSimulado}
+                {comprovante.marcaDaguaId ? ` · Marca d'água: ${comprovante.marcaDaguaId}` : ''}
+                {comprovante.expiraEmUtc
+                  ? ` · TTL: ${formatarDataHoraPtBr(comprovante.expiraEmUtc)}`
+                  : ''}
               </div>
+              {comprovante.sha256Verificado && (
+                <div className="muted-note mono">
+                  SHA-256 verificado (crypto.subtle): {comprovante.sha256Verificado}
+                </div>
+              )}
               {comprovante.alertaPicoGerado && (
                 <div className="inline-alert inline-alert-amber">
                   <strong>Alerta ETIR disparado:</strong> múltiplas extrações/recortes detectados em
@@ -536,6 +747,40 @@ export function DeliveryModal({
                 </div>
               )}
             </div>
+          )}
+
+          {modoApi && jobsRecentesCenaApi.length > 0 && (
+            <section className="order-history-box" aria-label="Jobs recentes de entrega desta cena">
+              <div className="order-history-header">
+                <span>Jobs recentes desta cena ({jobsRecentesCenaApi.length})</span>
+              </div>
+              <ul className="order-history-list">
+                {jobsRecentesCenaApi.slice(0, 5).map((job) => (
+                  <li key={job.id} className="order-history-item">
+                    <span className="mono order-history-time">
+                      {job.protocolo_entrega}
+                    </span>
+                    <span className="order-history-action">{job.status}</span>
+                    <span className="order-history-details">
+                      {job.modo_entrega} · {job.tamanho_estimado_mb} MB
+                      {job.expira_em_utc
+                        ? ` · Expira: ${formatarDataHoraPtBr(job.expira_em_utc)}`
+                        : ''}
+                    </span>
+                    {job.status === 'PRONTO' && onBaixarJobExistenteApi && (
+                      <button
+                        type="button"
+                        className="btn-card-action"
+                        disabled={executandoEntrega}
+                        onClick={() => void handleBaixarJobExistente(job)}
+                      >
+                        Baixar Pacote (SHA-256)
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
         </div>
 

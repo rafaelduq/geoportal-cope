@@ -35,6 +35,10 @@ interface MyOrdersViewProps {
   cenas: CenaSTAC[];
   pedidos: PedidoImageamento[];
   temAoiMapa: boolean;
+  modoApi?: boolean;
+  carregandoPedidos?: boolean;
+  onRecarregarPedidos?: () => void;
+  onConsultarDetalhePedido?: (pedidoId: string) => Promise<void> | void;
   onAbrirNovoPedido: () => void;
   onVerAoiNoMapa: (pedido: PedidoImageamento) => void;
   onAbrirCenaNoMapa: (cenaId: string) => void;
@@ -106,6 +110,10 @@ export function MyOrdersView({
   cenas,
   pedidos,
   temAoiMapa,
+  modoApi = false,
+  carregandoPedidos = false,
+  onRecarregarPedidos,
+  onConsultarDetalhePedido,
   onAbrirNovoPedido,
   onVerAoiNoMapa,
   onAbrirCenaNoMapa,
@@ -184,10 +192,14 @@ export function MyOrdersView({
   }
 
   const alternarHistorico = (pedidoId: string) => {
+    const vaiExpandir = !historicosExpandidos[pedidoId];
     setHistoricosExpandidos((prev) => ({
       ...prev,
-      [pedidoId]: !prev[pedidoId],
+      [pedidoId]: vaiExpandir,
     }));
+    if (vaiExpandir && modoApi && onConsultarDetalhePedido) {
+      void onConsultarDetalhePedido(pedidoId);
+    }
   };
 
   return (
@@ -209,14 +221,32 @@ export function MyOrdersView({
             </p>
           </div>
 
-          <button
-            type="button"
-            className="btn-primary-solid"
-            onClick={onAbrirNovoPedido}
-          >
-            {temAoiMapa ? '+ Novo Pedido (com AOI do Mapa)' : '+ Novo Pedido de Imagem'}
-          </button>
+          <div className="sidebar-header-actions">
+            {modoApi && onRecarregarPedidos && (
+              <button
+                type="button"
+                className="btn-card-action"
+                disabled={carregandoPedidos}
+                onClick={onRecarregarPedidos}
+              >
+                {carregandoPedidos ? 'Atualizando...' : 'Atualizar Pedidos'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-primary-solid"
+              onClick={onAbrirNovoPedido}
+            >
+              {temAoiMapa ? '+ Novo Pedido (com AOI do Mapa)' : '+ Novo Pedido de Imagem'}
+            </button>
+          </div>
         </header>
+
+        {modoApi && carregandoPedidos && (
+          <div className="sidebar-loading-pill" role="status">
+            Sincronizando pedidos com /api/v1/pedidos...
+          </div>
+        )}
 
         <div className="orders-kpi-row">
           <div className="kpi-card">
@@ -315,7 +345,10 @@ export function MyOrdersView({
                   : undefined);
               const cenaEntregue = cenaEntregueId ? cenasPorId.get(cenaEntregueId) : undefined;
               const podeAcessarCenaEntregue = Boolean(
-                cenaEntregue && podeAcessarCenaCompleta(usuarioAtual, cenaEntregue)
+                (cenaEntregue && podeAcessarCenaCompleta(usuarioAtual, cenaEntregue)) ||
+                  (modoApi &&
+                    cenaEntregueId &&
+                    (pedido.status === 'ENTREGUE' || pedido.status === 'ATENDIDO_ACERVO'))
               );
 
               const cenaLiberacaoPendenteId =
@@ -479,13 +512,13 @@ export function MyOrdersView({
                       Ver AOI no Mapa
                     </button>
 
-                    {cenaEntregue && podeAcessarCenaEntregue && (
+                    {cenaEntregueId && podeAcessarCenaEntregue && (
                       <>
                         <button
                           type="button"
                           className="btn-primary-compact"
                           onClick={() =>
-                            onAbrirEntregasCena(cenaEntregue.id, pedido.bbox, pedido.codigo)
+                            onAbrirEntregasCena(cenaEntregueId, pedido.bbox, pedido.codigo)
                           }
                         >
                           Entregas Otimizadas (Download / Clip &amp; Ship / FTP)
@@ -493,9 +526,9 @@ export function MyOrdersView({
                         <button
                           type="button"
                           className="btn-card-action"
-                          onClick={() => onAbrirCenaNoMapa(cenaEntregue.id)}
+                          onClick={() => onAbrirCenaNoMapa(cenaEntregueId)}
                         >
-                          Abrir Cena no Mapa ({cenaEntregue.stac_id})
+                          Abrir Cena no Mapa ({cenaEntregue?.stac_id ?? cenaEntregueId.slice(0, 8)})
                         </button>
                       </>
                     )}

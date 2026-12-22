@@ -1,16 +1,67 @@
 import type {
+  AlertaSegurancaOutDTO,
+  AlterarStatusContaInDTO,
   AoiSanitizadaOutDTO,
+  AprovarLiberacaoInDTO,
+  AtenderAcervoInDTO,
+  AtualizarStatusAlertaInDTO,
+  AvancarStatusInDTO,
   CenaCompletaOutDTO,
   CenaRestritaDescobertaOutDTO,
+  ConcluirIngestaoInDTO,
+  ConcluirIngestaoOutDTO,
+  CriarJobEntregaInDTO,
+  CriarPedidoInDTO,
+  DecisaoAuditoriaApi,
   DevTokenOutDTO,
   DevUserOutDTO,
+  EstimativaEntregaInDTO,
+  EstimativaEntregaOutDTO,
   HealthApiDTO,
+  HealthDetalhadoAdminOutDTO,
+  HigieneContasOutDTO,
+  ItemFilaCopeOutDTO,
+  JobEntregaOutDTO,
+  ListaAlertasSegurancaOutDTO,
   ListaCenasPaginadaOutDTO,
+  ListaFilaCopePaginadaOutDTO,
+  ListaJobsEntregaPaginadaOutDTO,
+  ListaLogsAuditoriaOutDTO,
+  ListaPedidosEngenheiroPaginadaOutDTO,
+  ListaPedidosSolicitantePaginadaOutDTO,
+  ListaUsuariosAdminOutDTO,
+  OrdenacaoFilaCopeDTO,
+  PedidoImageamentoEngenheiroOutDTO,
+  PedidoImageamentoSolicitanteOutDTO,
+  ReclassificarCenaInDTO,
+  ReclassificarCenaOutDTO,
+  RejeitarPedidoInDTO,
+  RemocaoSistemaOutDTO,
+  RepriorizarPedidoInDTO,
+  SeveridadeAlertaApi,
+  SistemaEspacialAdminOutDTO,
+  SistemaEspacialCreateInDTO,
   SistemaEspacialOutDTO,
+  SistemaEspacialUpdateInDTO,
   StacSearchInDTO,
   StacSearchOutDTO,
+  StatusAlertaApi,
+  StatusJobEntregaApi,
+  StatusOrdemZona3DTO,
+  UsuarioAdminCreateInDTO,
+  UsuarioAdminOutDTO,
+  UsuarioAdminUpdateInDTO,
   UsuarioMeOutDTO,
+  VerificarAcervoInDTO,
+  VerificarAcervoOutDTO,
 } from './apiMappers';
+import type {
+  ModalidadePedido,
+  PerfilUsuario,
+  PrioridadePedido,
+  StatusConta,
+  StatusPedido,
+} from '../types/models';
 import {
   limparSessaoJwt,
   notificarSessaoExpirada,
@@ -544,4 +595,594 @@ export async function validarAoiArquivoApi(
   });
 
   return { data: res.data, correlationId: res.correlationId };
+}
+
+/* ============================================================================
+ * Endpoints tipados — Sub-etapa B5.2 (OpenAPI v0.4.0)
+ * ============================================================================ */
+
+// --- Pedidos STAPI ---
+
+export async function verificarAcervoPedidoApi(
+  payload: VerificarAcervoInDTO,
+  signal?: AbortSignal
+): Promise<VerificarAcervoOutDTO> {
+  const res = await apiRequestJson<VerificarAcervoOutDTO>(
+    '/api/v1/pedidos/verificar-acervo',
+    {
+      method: 'POST',
+      body: payload,
+      signal,
+    }
+  );
+  return res.data;
+}
+
+export async function criarPedidoApi(
+  payload: CriarPedidoInDTO
+): Promise<PedidoImageamentoSolicitanteOutDTO | PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<
+    PedidoImageamentoSolicitanteOutDTO | PedidoImageamentoEngenheiroOutDTO
+  >('/api/v1/pedidos', {
+    method: 'POST',
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function listarPedidosApi(
+  query?: {
+    status?: StatusPedido;
+    modalidade?: ModalidadePedido;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<
+  ListaPedidosSolicitantePaginadaOutDTO | ListaPedidosEngenheiroPaginadaOutDTO
+> {
+  const res = await apiRequestJson<
+    ListaPedidosSolicitantePaginadaOutDTO | ListaPedidosEngenheiroPaginadaOutDTO
+  >('/api/v1/pedidos', {
+    query,
+    signal,
+  });
+  return res.data;
+}
+
+export async function obterPedidoPorIdApi(
+  pedidoId: string,
+  signal?: AbortSignal
+): Promise<PedidoImageamentoSolicitanteOutDTO | PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<
+    PedidoImageamentoSolicitanteOutDTO | PedidoImageamentoEngenheiroOutDTO
+  >(`/api/v1/pedidos/${encodeURIComponent(pedidoId)}`, { signal });
+  return res.data;
+}
+
+// --- Entregas SAR/COG ---
+
+export async function estimarEntregaApi(
+  payload: EstimativaEntregaInDTO,
+  signal?: AbortSignal
+): Promise<EstimativaEntregaOutDTO> {
+  const res = await apiRequestJson<EstimativaEntregaOutDTO>(
+    '/api/v1/entregas/estimar',
+    {
+      method: 'POST',
+      body: payload,
+      signal,
+    }
+  );
+  return res.data;
+}
+
+export async function criarJobEntregaApi(
+  payload: CriarJobEntregaInDTO
+): Promise<JobEntregaOutDTO> {
+  const res = await apiRequestJson<JobEntregaOutDTO>('/api/v1/entregas', {
+    method: 'POST',
+    body: payload,
+  });
+  return res.data;
+}
+
+export async function listarJobsEntregaApi(
+  query?: {
+    status?: StatusJobEntregaApi;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<ListaJobsEntregaPaginadaOutDTO> {
+  const res = await apiRequestJson<ListaJobsEntregaPaginadaOutDTO>(
+    '/api/v1/entregas',
+    { query, signal }
+  );
+  return res.data;
+}
+
+export async function obterJobEntregaApi(
+  jobId: string,
+  signal?: AbortSignal
+): Promise<JobEntregaOutDTO> {
+  const res = await apiRequestJson<JobEntregaOutDTO>(
+    `/api/v1/entregas/${encodeURIComponent(jobId)}`,
+    { signal }
+  );
+  return res.data;
+}
+
+function bufferParaHexSha256(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function extrairNomeArquivoContentDisposition(
+  header: string | null,
+  fallback: string
+): string {
+  if (!header) return fallback;
+  const utf8Match = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim()).replace(/[/\\]/g, '_');
+    } catch {
+      return fallback;
+    }
+  }
+  const simpleMatch = /filename="?([^";]+)"?/i.exec(header);
+  if (simpleMatch?.[1]) {
+    return simpleMatch[1].trim().replace(/[/\\]/g, '_');
+  }
+  return fallback;
+}
+
+function dispararDownloadBlob(blob: Blob, nomeArquivo: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = nomeArquivo;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Baixa o pacote de entrega autenticado (`GET /api/v1/entregas/{job_id}/download`),
+ * trata `410 Gone` e verifica `X-Content-SHA256` via `crypto.subtle.digest('SHA-256', buffer)`
+ * em modo fail-closed antes de disparar o download ao navegador.
+ */
+export async function baixarEntregaAutenticadaComSha256Api(params: {
+  jobId: string;
+  sha256EsperadoFallback?: string | null;
+  nomeArquivoSugerido: string;
+  signal?: AbortSignal;
+}): Promise<{ sha256Calculado: string; tamanhoBytes: number; nomeArquivo: string }> {
+  const { response, correlationId } = await executarFetchApi(
+    `/api/v1/entregas/${encodeURIComponent(params.jobId)}/download`,
+    {
+      method: 'GET',
+      signal: params.signal,
+      timeoutMs: 120_000,
+    }
+  );
+
+  if (!response.ok) {
+    const erroPayload = await lerCorpoErro(response);
+    if (response.status === 410) {
+      throw new ApiError({
+        status: 410,
+        codigo: 'RECURSO_EXPIRADO',
+        mensagemPtBr:
+          extrairTextoDetalhe(erroPayload) ??
+          'Pacote de entrega expirado (410 Gone). Gere uma nova solicitação para baixar novamente.',
+        correlationId,
+        detalhes: erroPayload,
+      });
+    }
+    const apiErr = construirApiError(response.status, correlationId, erroPayload);
+    if (response.status === 401) {
+      limparSessaoJwt();
+      notificarSessaoExpirada(formatarMensagemErroApi(apiErr));
+    }
+    throw apiErr;
+  }
+
+  const buffer = await response.arrayBuffer();
+  const digestBuffer = await crypto.subtle.digest('SHA-256', buffer);
+  const sha256Calculado = bufferParaHexSha256(digestBuffer).toLowerCase();
+
+  const headerSha = response.headers.get('x-content-sha256')?.trim().toLowerCase();
+  const fallbackSha = params.sha256EsperadoFallback?.trim().toLowerCase() || undefined;
+  const esperado = headerSha || fallbackSha;
+
+  if (!esperado) {
+    throw new ApiError({
+      status: 0,
+      codigo: 'INTEGRIDADE_SHA256_INVALIDA',
+      mensagemPtBr:
+        'Download abortado: servidor não retornou o cabeçalho X-Content-SHA256 para validação de integridade.',
+      correlationId,
+    });
+  }
+
+  if (sha256Calculado !== esperado || (headerSha && fallbackSha && headerSha !== fallbackSha)) {
+    throw new ApiError({
+      status: 0,
+      codigo: 'INTEGRIDADE_SHA256_INVALIDA',
+      mensagemPtBr:
+        'Download abortado: divergência detectada na validação SHA-256 (X-Content-SHA256 não corresponde ao arquivo recebido).',
+      correlationId,
+      detalhes: { sha256Calculado, headerSha, fallbackSha },
+    });
+  }
+
+  const nomeArquivo = extrairNomeArquivoContentDisposition(
+    response.headers.get('content-disposition'),
+    params.nomeArquivoSugerido
+  );
+  const contentType =
+    response.headers.get('content-type') || 'application/octet-stream';
+  const blob = new Blob([buffer], { type: contentType });
+  dispararDownloadBlob(blob, nomeArquivo);
+
+  return {
+    sha256Calculado,
+    tamanhoBytes: buffer.byteLength,
+    nomeArquivo,
+  };
+}
+
+// --- Fila COPE ---
+
+export async function listarFilaCopeApi(
+  query?: {
+    status?: StatusPedido;
+    apenas_abertos?: boolean;
+    modalidade?: ModalidadePedido;
+    prioridade?: PrioridadePedido;
+    sistema_codigo?: string;
+    possui_cobertura_acervo_oculta?: boolean;
+    apenas_concorrentes?: boolean;
+    orgao_demandante?: string;
+    ordenacao?: OrdenacaoFilaCopeDTO;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<ListaFilaCopePaginadaOutDTO> {
+  const res = await apiRequestJson<ListaFilaCopePaginadaOutDTO>(
+    '/api/v1/fila-cope',
+    { query, signal }
+  );
+  return res.data;
+}
+
+export async function obterItemFilaCopeApi(
+  pedidoId: string,
+  signal?: AbortSignal
+): Promise<ItemFilaCopeOutDTO> {
+  const res = await apiRequestJson<ItemFilaCopeOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}`,
+    { signal }
+  );
+  return res.data;
+}
+
+export async function repriorizarPedidoFilaCopeApi(
+  pedidoId: string,
+  payload: RepriorizarPedidoInDTO
+): Promise<PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<PedidoImageamentoEngenheiroOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/repriorizar`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function atenderAcervoFilaCopeApi(
+  pedidoId: string,
+  payload: AtenderAcervoInDTO
+): Promise<PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<PedidoImageamentoEngenheiroOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/atender-acervo`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function aprovarLiberacaoFilaCopeApi(
+  pedidoId: string,
+  payload: AprovarLiberacaoInDTO = {}
+): Promise<PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<PedidoImageamentoEngenheiroOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/aprovar-liberacao`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function rejeitarPedidoFilaCopeApi(
+  pedidoId: string,
+  payload: RejeitarPedidoInDTO
+): Promise<PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<PedidoImageamentoEngenheiroOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/rejeitar`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function avancarStatusFilaCopeApi(
+  pedidoId: string,
+  payload: AvancarStatusInDTO
+): Promise<PedidoImageamentoEngenheiroOutDTO> {
+  const res = await apiRequestJson<PedidoImageamentoEngenheiroOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/avancar-status`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function consultarOrdemZona3Api(
+  pedidoId: string,
+  signal?: AbortSignal
+): Promise<StatusOrdemZona3DTO> {
+  const res = await apiRequestJson<StatusOrdemZona3DTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/ordem-zona3`,
+    { signal }
+  );
+  return res.data;
+}
+
+export async function concluirIngestaoFilaCopeApi(
+  pedidoId: string,
+  payload: ConcluirIngestaoInDTO
+): Promise<ConcluirIngestaoOutDTO> {
+  const res = await apiRequestJson<ConcluirIngestaoOutDTO>(
+    `/api/v1/fila-cope/${encodeURIComponent(pedidoId)}/concluir-ingestao`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+// --- Console ADMIN & ETIR ---
+
+export async function listarUsuariosAdminApi(
+  query?: {
+    perfil?: PerfilUsuario;
+    status_conta?: StatusConta;
+    busca?: string;
+    inativos_higiene?: boolean;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<ListaUsuariosAdminOutDTO> {
+  const res = await apiRequestJson<ListaUsuariosAdminOutDTO>(
+    '/api/v1/admin/usuarios',
+    { query, signal }
+  );
+  return res.data;
+}
+
+export async function obterUsuarioAdminApi(
+  usuarioId: string,
+  signal?: AbortSignal
+): Promise<UsuarioAdminOutDTO> {
+  const res = await apiRequestJson<UsuarioAdminOutDTO>(
+    `/api/v1/admin/usuarios/${encodeURIComponent(usuarioId)}`,
+    { signal }
+  );
+  return res.data;
+}
+
+export async function criarUsuarioAdminApi(
+  payload: UsuarioAdminCreateInDTO
+): Promise<UsuarioAdminOutDTO> {
+  const res = await apiRequestJson<UsuarioAdminOutDTO>(
+    '/api/v1/admin/usuarios',
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function atualizarUsuarioAdminApi(
+  usuarioId: string,
+  payload: UsuarioAdminUpdateInDTO
+): Promise<UsuarioAdminOutDTO> {
+  const res = await apiRequestJson<UsuarioAdminOutDTO>(
+    `/api/v1/admin/usuarios/${encodeURIComponent(usuarioId)}`,
+    { method: 'PATCH', body: payload }
+  );
+  return res.data;
+}
+
+export async function removerUsuarioAdminApi(
+  usuarioId: string
+): Promise<Record<string, unknown>> {
+  const res = await apiRequestJson<Record<string, unknown>>(
+    `/api/v1/admin/usuarios/${encodeURIComponent(usuarioId)}`,
+    { method: 'DELETE' }
+  );
+  return res.data;
+}
+
+export async function alterarStatusUsuarioAdminApi(
+  usuarioId: string,
+  payload: AlterarStatusContaInDTO
+): Promise<UsuarioAdminOutDTO> {
+  const res = await apiRequestJson<UsuarioAdminOutDTO>(
+    `/api/v1/admin/usuarios/${encodeURIComponent(usuarioId)}/status`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function obterHigieneContasAdminApi(
+  signal?: AbortSignal
+): Promise<HigieneContasOutDTO> {
+  const res = await apiRequestJson<HigieneContasOutDTO>(
+    '/api/v1/admin/higiene-contas',
+    { signal }
+  );
+  return res.data;
+}
+
+export async function listarSistemasAdminApi(
+  signal?: AbortSignal
+): Promise<SistemaEspacialAdminOutDTO[]> {
+  const res = await apiRequestJson<SistemaEspacialAdminOutDTO[]>(
+    '/api/v1/admin/sistemas',
+    { signal }
+  );
+  return res.data;
+}
+
+export async function criarSistemaAdminApi(
+  payload: SistemaEspacialCreateInDTO
+): Promise<SistemaEspacialAdminOutDTO> {
+  const res = await apiRequestJson<SistemaEspacialAdminOutDTO>(
+    '/api/v1/admin/sistemas',
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function atualizarSistemaAdminApi(
+  sistemaId: string,
+  payload: SistemaEspacialUpdateInDTO
+): Promise<SistemaEspacialAdminOutDTO> {
+  const res = await apiRequestJson<SistemaEspacialAdminOutDTO>(
+    `/api/v1/admin/sistemas/${encodeURIComponent(sistemaId)}`,
+    { method: 'PATCH', body: payload }
+  );
+  return res.data;
+}
+
+export async function removerSistemaAdminApi(
+  sistemaId: string,
+  inativarSeVinculado = false
+): Promise<RemocaoSistemaOutDTO> {
+  const res = await apiRequestJson<RemocaoSistemaOutDTO>(
+    `/api/v1/admin/sistemas/${encodeURIComponent(sistemaId)}`,
+    {
+      method: 'DELETE',
+      query: { inativar_se_vinculado: inativarSeVinculado },
+    }
+  );
+  return res.data;
+}
+
+export async function reclassificarCenaAdminApi(
+  cenaId: string,
+  payload: ReclassificarCenaInDTO
+): Promise<ReclassificarCenaOutDTO> {
+  const res = await apiRequestJson<ReclassificarCenaOutDTO>(
+    `/api/v1/admin/cenas/${encodeURIComponent(cenaId)}/reclassificar`,
+    { method: 'POST', body: payload }
+  );
+  return res.data;
+}
+
+export async function listarLogsAdminApi(
+  query?: {
+    usuario_id?: string;
+    acao?: string;
+    recurso_tipo?: string;
+    recurso_id?: string;
+    decisao?: DecisaoAuditoriaApi;
+    correlation_id?: string;
+    inicio_utc?: string;
+    fim_utc?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<ListaLogsAuditoriaOutDTO> {
+  const res = await apiRequestJson<ListaLogsAuditoriaOutDTO>(
+    '/api/v1/admin/logs',
+    { query, signal }
+  );
+  return res.data;
+}
+
+export async function exportarLogsAdminApi(
+  formato: 'json' | 'csv',
+  query?: {
+    usuario_id?: string;
+    acao?: string;
+    recurso_tipo?: string;
+    recurso_id?: string;
+    decisao?: DecisaoAuditoriaApi;
+    correlation_id?: string;
+    inicio_utc?: string;
+    fim_utc?: string;
+    limit?: number;
+  }
+): Promise<{ blob: Blob; nomeArquivo: string }> {
+  const { blob, headers } = await apiRequestBlob('/api/v1/admin/logs/exportar', {
+    query: { formato, ...query },
+    timeoutMs: 60_000,
+  });
+  const nomeArquivo = extrairNomeArquivoContentDisposition(
+    headers.get('content-disposition'),
+    `logs-auditoria-cope.${formato}`
+  );
+  return { blob, nomeArquivo };
+}
+
+export async function listarAlertasAdminApi(
+  query?: {
+    severidade?: SeveridadeAlertaApi;
+    status?: StatusAlertaApi;
+    categoria_etir?: string;
+    usuario_id?: string;
+    limit?: number;
+    offset?: number;
+  },
+  signal?: AbortSignal
+): Promise<ListaAlertasSegurancaOutDTO> {
+  const res = await apiRequestJson<ListaAlertasSegurancaOutDTO>(
+    '/api/v1/admin/alertas',
+    { query, signal }
+  );
+  return res.data;
+}
+
+export async function atualizarStatusAlertaAdminApi(
+  alertaId: string,
+  payload: AtualizarStatusAlertaInDTO
+): Promise<AlertaSegurancaOutDTO> {
+  const res = await apiRequestJson<AlertaSegurancaOutDTO>(
+    `/api/v1/admin/alertas/${encodeURIComponent(alertaId)}`,
+    { method: 'PATCH', body: payload }
+  );
+  return res.data;
+}
+
+export async function exportarPacoteEtirAdminApi(
+  alertaId: string
+): Promise<Record<string, unknown>> {
+  const res = await apiRequestJson<Record<string, unknown>>(
+    `/api/v1/admin/alertas/${encodeURIComponent(alertaId)}/pacote-etir`
+  );
+  return res.data;
+}
+
+export async function obterHealthDetalhadoAdminApi(
+  signal?: AbortSignal
+): Promise<HealthDetalhadoAdminOutDTO> {
+  const res = await apiRequestJson<HealthDetalhadoAdminOutDTO>(
+    '/api/v1/admin/health-detalhado',
+    { signal }
+  );
+  return res.data;
 }

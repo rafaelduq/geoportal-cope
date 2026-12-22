@@ -6,6 +6,7 @@ import {
 import type {
   CenaVisivelParaUsuario,
   ClassificacaoCena,
+  RetornoOperacaoUI,
   SistemaEspacial,
   Usuario,
 } from '../types/models';
@@ -28,7 +29,7 @@ interface SceneDetailsPanelProps {
     cenaId: string,
     novaClassificacao: ClassificacaoCena,
     motivo: string
-  ) => { ok: boolean; erro?: string };
+  ) => RetornoOperacaoUI;
 }
 
 export function SceneDetailsPanel({
@@ -45,6 +46,7 @@ export function SceneDetailsPanel({
   const [formClassificacaoAberto, setFormClassificacaoAberto] = useState(false);
   const [motivoReclassificacao, setMotivoReclassificacao] = useState('');
   const [erroReclassificacao, setErroReclassificacao] = useState<string | null>(null);
+  const [enviandoReclassificacao, setEnviandoReclassificacao] = useState(false);
 
   useEffect(() => {
     setCopiado(false);
@@ -76,8 +78,9 @@ export function SceneDetailsPanel({
       podeAlterarClassificacaoCena(usuarioAtual)
   );
 
-  const handleConfirmarReclassificacao = (ev: React.FormEvent) => {
+  const handleConfirmarReclassificacao = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (enviandoReclassificacao) return;
     setErroReclassificacao(null);
 
     if (!onAlterarClassificacaoCena) return;
@@ -90,21 +93,28 @@ export function SceneDetailsPanel({
       return;
     }
 
-    const res = onAlterarClassificacaoCena(
-      cena.id,
-      novaClassificacaoAlvo,
-      motivoLimpo
-    );
-    if (!res.ok) {
-      setErroReclassificacao(
-        res.erro ?? 'Não foi possível alterar a classificação da cena.'
+    setEnviandoReclassificacao(true);
+    try {
+      const res = await Promise.resolve(
+        onAlterarClassificacaoCena(
+          cena.id,
+          novaClassificacaoAlvo,
+          motivoLimpo
+        )
       );
-      return;
-    }
+      if (!res.ok) {
+        setErroReclassificacao(
+          res.erro ?? 'Não foi possível alterar a classificação da cena.'
+        );
+        return;
+      }
 
-    setFormClassificacaoAberto(false);
-    setMotivoReclassificacao('');
-    setErroReclassificacao(null);
+      setFormClassificacaoAberto(false);
+      setMotivoReclassificacao('');
+      setErroReclassificacao(null);
+    } finally {
+      setEnviandoReclassificacao(false);
+    }
   };
 
   const handleCopiarSha = async () => {
@@ -309,13 +319,19 @@ export function SceneDetailsPanel({
                 <button
                   type="submit"
                   className="btn-primary-compact"
-                  disabled={motivoReclassificacao.trim().length < 10}
+                  disabled={
+                    enviandoReclassificacao ||
+                    motivoReclassificacao.trim().length < 10
+                  }
                 >
-                  Confirmar Reclassificação
+                  {enviandoReclassificacao
+                    ? 'Reclassificando...'
+                    : 'Confirmar Reclassificação'}
                 </button>
                 <button
                   type="button"
                   className="btn-card-action"
+                  disabled={enviandoReclassificacao}
                   onClick={() => {
                     setFormClassificacaoAberto(false);
                     setMotivoReclassificacao('');

@@ -4,8 +4,10 @@ import type { AoiAtiva } from './CatalogMap';
 import type {
   BBox,
   CenaSTAC,
+  CenaVisivelParaUsuario,
   ModalidadePedido,
   PrioridadePedido,
+  RetornoOperacaoUI,
   SistemaEspacial,
   TipoSensor,
   Usuario,
@@ -48,6 +50,17 @@ export interface DadosSubmissaoPedido {
   idOcultoTriagemSilenciosa?: string;
 }
 
+export interface ResultadoVerificacaoAcervoApiUI {
+  ok: boolean;
+  modalidadeRecomendada?: ModalidadePedido;
+  mensagemPtBr?: string;
+  cenasAutorizadas: Array<Extract<CenaVisivelParaUsuario, { modo: 'COMPLETO' }>>;
+  cenasDescobertaRestrita: Array<
+    Extract<CenaVisivelParaUsuario, { modo: 'DESCOBERTA_RESTRITA' }>
+  >;
+  erro?: string;
+}
+
 interface NewOrderModalProps {
   aberto: boolean;
   usuarioAtual: Usuario | null;
@@ -58,10 +71,21 @@ interface NewOrderModalProps {
   dataInicioPadrao: string;
   dataFimPadrao: string;
   pedidosLiberacaoPorCenaId: Record<string, string>;
+  modoApi?: boolean;
+  onVerificarAcervoApi?: (
+    params: {
+      aoi: AoiPedidoRascunho;
+      janelaInicio: string;
+      janelaFim: string;
+      tipoSensor: TipoSensor;
+      sistemaPreferencialId?: string;
+    },
+    signal?: AbortSignal
+  ) => Promise<ResultadoVerificacaoAcervoApiUI>;
   onFechar: () => void;
   onIrDesenharAoiNoMapa: () => void;
   onSanitizarArquivoAoiPedido: (arquivo: File) => Promise<ResultadoUploadAoiModal>;
-  onSubmeterPedido: (dados: DadosSubmissaoPedido) => boolean;
+  onSubmeterPedido: (dados: DadosSubmissaoPedido) => RetornoOperacaoUI;
 }
 
 function formatarIsoCurto(diasOffset: number): string {
@@ -79,6 +103,8 @@ export function NewOrderModal({
   dataInicioPadrao,
   dataFimPadrao,
   pedidosLiberacaoPorCenaId,
+  modoApi = false,
+  onVerificarAcervoApi,
   onFechar,
   onIrDesenharAoiNoMapa,
   onSanitizarArquivoAoiPedido,
@@ -105,6 +131,12 @@ export function NewOrderModal({
   const [cenaRestritaSelecionadaId, setCenaRestritaSelecionadaId] = useState('');
   const [justificativaDuplicidade, setJustificativaDuplicidade] = useState('');
   const [erroFormulario, setErroFormulario] = useState<string | null>(null);
+  const [submetendo, setSubmetendo] = useState(false);
+  const [verificandoAcervoApi, setVerificandoAcervoApi] = useState(false);
+  const [mensagemAcervoApi, setMensagemAcervoApi] = useState<string | null>(null);
+  const [erroVerificacaoApi, setErroVerificacaoApi] = useState<string | null>(null);
+  const [resultadoAcervoApi, setResultadoAcervoApi] =
+    useState<ResultadoVerificacaoAcervoApiUI | null>(null);
 
   // Reinicializa estado do rascunho ao abrir o modal
   useEffect(() => {
@@ -166,11 +198,81 @@ export function NewOrderModal({
   const janelaValida =
     Boolean(janelaInicio) && Boolean(janelaFim) && janelaFim >= janelaInicio;
 
+  // Pré-verificação server-side (POST /api/v1/pedidos/verificar-acervo) no modo API
+  useEffect(() => {
+    if (!modoApi || !onVerificarAcervoApi || !aberto || !aoiSelecionada || !janelaValida) {
+      setResultadoAcervoApi(null);
+      setMensagemAcervoApi(null);
+      setErroVerificacaoApi(null);
+      setVerificandoAcervoApi(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setVerificandoAcervoApi(true);
+      setErroVerificacaoApi(null);
+      onVerificarAcervoApi(
+        {
+          aoi: aoiSelecionada,
+          janelaInicio,
+          janelaFim,
+          tipoSensor,
+          sistemaPreferencialId: sistemaPreferencialId || undefined,
+        },
+        controller.signal
+      )
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          if (!res.ok) {
+            setErroVerificacaoApi(res.erro ?? 'Falha ao verificar acervo no servidor.');
+            setResultadoAcervoApi(null);
+            setMensagemAcervoApi(null);
+            return;
+          }
+          setResultadoAcervoApi(res);
+          setMensagemAcervoApi(res.mensagemPtBr ?? null);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setErroVerificacaoApi('Não foi possível consultar a antiduplicidade no servidor.');
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setVerificandoAcervoApi(false);
+          }
+        });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    modoApi,
+    onVerificarAcervoApi,
+    aberto,
+    aoiSelecionada,
+    janelaValida,
+    janelaInicio,
+    janelaFim,
+    tipoSensor,
+    sistemaPreferencialId,
+  ]);
+
   const antiduplicidade = useMemo(() => {
     if (!aberto || !aoiSelecionada || !janelaValida) {
       return {
         cenasAutorizadas: [],
         cenasDescobertaRestrita: [],
+        idsOcultosTriagemSilenciosa: [],
+      };
+    }
+    if (modoApi && onVerificarAcervoApi) {
+      return {
+        cenasAutorizadas: resultadoAcervoApi?.cenasAutorizadas ?? [],
+        cenasDescobertaRestrita: resultadoAcervoApi?.cenasDescobertaRestrita ?? [],
         idsOcultosTriagemSilenciosa: [],
       };
     }
@@ -183,7 +285,19 @@ export function NewOrderModal({
       janelaFim,
       tipoSensorPreferencial: tipoSensor,
     });
-  }, [aberto, aoiSelecionada, janelaValida, usuarioAtual, cenas, janelaInicio, janelaFim, tipoSensor]);
+  }, [
+    aberto,
+    aoiSelecionada,
+    janelaValida,
+    modoApi,
+    onVerificarAcervoApi,
+    resultadoAcervoApi,
+    usuarioAtual,
+    cenas,
+    janelaInicio,
+    janelaFim,
+    tipoSensor,
+  ]);
 
   const temCenasAutorizadas = antiduplicidade.cenasAutorizadas.length > 0;
   const temCenasDescoberta =
@@ -251,8 +365,9 @@ export function NewOrderModal({
     }
   };
 
-  const handleSubmit = (ev: React.FormEvent) => {
+  const handleSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
+    if (submetendo) return;
     setErroFormulario(null);
 
     if (!contaAtiva || !usuarioAtual) {
@@ -316,29 +431,38 @@ export function NewOrderModal({
       cenaReferenciaId = idOcultoSilencioso;
     }
 
-    const ok = onSubmeterPedido({
-      titulo: titulo.trim(),
-      orgaoDemandante: orgaoDemandante.trim(),
-      finalidade: finalidade.trim(),
-      prioridade,
-      janelaInicio,
-      janelaFim,
-      tipoSensor,
-      sistemaPreferencialId: sistemaPreferencialId || undefined,
-      maxNuvensPct: tipoSensor === 'SAR' ? undefined : maxNuvensPct,
-      aoi: aoiSelecionada,
-      modalidade: modalidadeEscolhida,
-      cenaReferenciaId,
-      justificativaDuplicidade:
-        temCenasAutorizadas && modalidadeEscolhida === 'NOVA_COLETA'
-          ? justificativaDuplicidade.trim()
-          : undefined,
-      duplicidadeDetectadaInterna: duplicidadeInterna,
-      idOcultoTriagemSilenciosa: idOcultoSilencioso,
-    });
+    setSubmetendo(true);
+    try {
+      const res = await Promise.resolve(
+        onSubmeterPedido({
+          titulo: titulo.trim(),
+          orgaoDemandante: orgaoDemandante.trim(),
+          finalidade: finalidade.trim(),
+          prioridade,
+          janelaInicio,
+          janelaFim,
+          tipoSensor,
+          sistemaPreferencialId: sistemaPreferencialId || undefined,
+          maxNuvensPct: tipoSensor === 'SAR' ? undefined : maxNuvensPct,
+          aoi: aoiSelecionada,
+          modalidade: modalidadeEscolhida,
+          cenaReferenciaId,
+          justificativaDuplicidade:
+            temCenasAutorizadas && modalidadeEscolhida === 'NOVA_COLETA'
+              ? justificativaDuplicidade.trim()
+              : undefined,
+          duplicidadeDetectadaInterna: duplicidadeInterna,
+          idOcultoTriagemSilenciosa: idOcultoSilencioso,
+        })
+      );
 
-    if (ok) {
+      if (!res.ok) {
+        if (res.erro) setErroFormulario(res.erro);
+        return;
+      }
       onFechar();
+    } finally {
+      setSubmetendo(false);
     }
   };
 
@@ -634,9 +758,29 @@ export function NewOrderModal({
                   Verificação Automática no Acervo (Antiduplicidade)
                 </h3>
                 <span className="muted-note">
-                  Cruzamento AOI × Janela Temporal × Permissões
+                  {modoApi
+                    ? 'Pré-verificação server-side (/api/v1/pedidos/verificar-acervo)'
+                    : 'Cruzamento AOI × Janela Temporal × Permissões'}
                 </span>
               </div>
+
+              {verificandoAcervoApi && (
+                <div className="sidebar-loading-pill" role="status">
+                  Verificando sobreposição espacial no acervo do servidor...
+                </div>
+              )}
+
+              {erroVerificacaoApi && (
+                <div className="inline-alert inline-alert-error" role="alert">
+                  {erroVerificacaoApi}
+                </div>
+              )}
+
+              {mensagemAcervoApi && !verificandoAcervoApi && (
+                <div className="inline-alert inline-alert-cyan">
+                  {mensagemAcervoApi}
+                </div>
+              )}
 
               {temCenasAutorizadas ? (
                 <div className="antidup-box antidup-box-authorized">
@@ -824,13 +968,15 @@ export function NewOrderModal({
             <button
               type="submit"
               className="btn-primary-solid"
-              disabled={!contaAtiva}
+              disabled={!contaAtiva || submetendo || verificandoAcervoApi}
             >
-              {modalidadeEscolhida === 'ATENDIMENTO_ACERVO'
-                ? 'Confirmar Atendimento pelo Acervo'
-                : modalidadeEscolhida === 'LIBERACAO_ACESSO'
-                  ? 'Enviar Solicitação de Liberação'
-                  : 'Enviar Pedido de Nova Coleta'}
+              {submetendo
+                ? 'Enviando pedido...'
+                : modalidadeEscolhida === 'ATENDIMENTO_ACERVO'
+                  ? 'Confirmar Atendimento pelo Acervo'
+                  : modalidadeEscolhida === 'LIBERACAO_ACESSO'
+                    ? 'Enviar Solicitação de Liberação'
+                    : 'Enviar Pedido de Nova Coleta'}
             </button>
           </footer>
         </form>
