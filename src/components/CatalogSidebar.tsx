@@ -10,9 +10,9 @@ import type {
   TipoSensor,
   Usuario,
 } from '../types/models';
+import { useQuicklookCena } from '../services/authenticatedMedia';
 import {
   formatarDataCurtaPtBr,
-  gerarDataUrlPreviewCena,
   LABEL_SENSOR,
 } from '../utils/scenePreview';
 import { formatarBBox } from '../utils/spatial';
@@ -53,6 +53,115 @@ interface CatalogSidebarProps {
   onAbrirNovoPedido: () => void;
   recolhido: boolean;
   onAlternarRecolhido: () => void;
+  carregandoCatalogo?: boolean;
+}
+
+interface CenaCardCatalogoProps {
+  cena: Extract<CenaVisivelParaUsuario, { modo: 'COMPLETO' }>['cena'];
+  usuarioAtual: Usuario | null;
+  sistema?: SistemaEspacial;
+  selecionada: boolean;
+  emHover: boolean;
+  onHoverCena: (cenaId: string | null) => void;
+  onSelecionarCena: (cenaId: string) => void;
+  onCompararNoSwipe: (cenaId: string) => void;
+}
+
+function CenaCardCatalogo({
+  cena,
+  usuarioAtual,
+  sistema,
+  selecionada,
+  emHover,
+  onHoverCena,
+  onSelecionarCena,
+  onCompararNoSwipe,
+}: CenaCardCatalogoProps) {
+  const podeSincronizar = podeSincronizarCenaNoMapa(usuarioAtual, cena);
+  const podeMiniatura = podeVisualizarMiniatura(usuarioAtual, cena);
+  const previewSrc = useQuicklookCena(cena, podeMiniatura);
+
+  return (
+    <article
+      className={`scene-card ${selecionada ? 'scene-card-selected' : ''} ${
+        emHover ? 'scene-card-hover' : ''
+      }`}
+      onMouseEnter={() => {
+        if (podeSincronizar) onHoverCena(cena.id);
+      }}
+      onMouseLeave={() => {
+        if (podeSincronizar) onHoverCena(null);
+      }}
+      onClick={() => {
+        if (podeSincronizar) onSelecionarCena(cena.id);
+      }}
+    >
+      <div className="scene-card-row">
+        {podeMiniatura && (
+          <img
+            src={previewSrc}
+            alt={`Pré-visualização da cena ${cena.stac_id}`}
+            className="scene-thumb"
+            loading="lazy"
+          />
+        )}
+
+        <div className="scene-card-body">
+          <div className="scene-card-top">
+            <span
+              className={`badge-eo ${
+                cena.classificacao === 'ABERTA' ? 'badge-open' : 'badge-restricted'
+              }`}
+            >
+              {cena.classificacao}
+            </span>
+            <span className="badge-eo badge-sensor">
+              {LABEL_SENSOR[cena.tipo_sensor]}
+            </span>
+          </div>
+
+          <h3 className="scene-title">{cena.titulo}</h3>
+          <div className="scene-stac-id mono">{cena.stac_id}</div>
+
+          <div className="scene-meta-line">
+            <span>{cena.regiao_label}</span>
+            <span>{formatarDataCurtaPtBr(cena.data_aquisicao)}</span>
+          </div>
+
+          <div className="scene-meta-line">
+            <span>{sistema ? sistema.sigla : cena.sistema_id}</span>
+            <span>
+              GSD {cena.resolucao_m} m · Nuvens:{' '}
+              {cena.nuvens_pct !== null ? `${cena.nuvens_pct}%` : 'N/A'}
+            </span>
+          </div>
+
+          <div className="scene-card-footer">
+            <button
+              type="button"
+              className="btn-card-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (podeSincronizar) onSelecionarCena(cena.id);
+              }}
+            >
+              Detalhes STAC
+            </button>
+            <button
+              type="button"
+              className="btn-card-action btn-card-swipe"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCompararNoSwipe(cena.id);
+              }}
+            >
+              Swipe
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
 }
 
 function usuarioPodeVerOpcaoRestrita(usuario: Usuario | null): boolean {
@@ -86,6 +195,7 @@ export function CatalogSidebar({
   onAbrirNovoPedido,
   recolhido,
   onAlternarRecolhido,
+  carregandoCatalogo = false,
 }: CatalogSidebarProps) {
   const temFiltroAtivo =
     filtros.busca.trim() !== '' ||
@@ -312,13 +422,20 @@ export function CatalogSidebar({
       </section>
 
       <section className="scene-list" aria-label="Lista de cenas encontradas">
+        {carregandoCatalogo && contaAtiva && (
+          <div className="sidebar-loading-pill" role="status">
+            Consultando catálogo STAC no servidor...
+          </div>
+        )}
         {!contaAtiva ? (
           <div className="sidebar-empty">
             Selecione uma conta <strong>ATIVA</strong> na barra superior para consultar o catálogo.
           </div>
         ) : itensFiltrados.length === 0 ? (
           <div className="sidebar-empty">
-            Nenhuma cena encontrada para os critérios atuais. Ajuste o período, filtros ou AOI.
+            {carregandoCatalogo
+              ? 'Carregando cenas autorizadas...'
+              : 'Nenhuma cena encontrada para os critérios atuais. Ajuste o período, filtros ou AOI.'}
           </div>
         ) : (
           itensFiltrados.map((item) => {
@@ -367,93 +484,18 @@ export function CatalogSidebar({
             }
 
             const { cena } = item;
-            const podeSincronizar = podeSincronizarCenaNoMapa(usuarioAtual, cena);
-            const podeMiniatura = podeVisualizarMiniatura(usuarioAtual, cena);
-            const sistema = sistemasPorId.get(cena.sistema_id);
-            const selecionada = cenaSelecionadaId === cena.id;
-            const emHover = cenaHoverId === cena.id;
-
             return (
-              <article
+              <CenaCardCatalogo
                 key={cena.id}
-                className={`scene-card ${selecionada ? 'scene-card-selected' : ''} ${
-                  emHover ? 'scene-card-hover' : ''
-                }`}
-                onMouseEnter={() => {
-                  if (podeSincronizar) onHoverCena(cena.id);
-                }}
-                onMouseLeave={() => {
-                  if (podeSincronizar) onHoverCena(null);
-                }}
-                onClick={() => {
-                  if (podeSincronizar) onSelecionarCena(cena.id);
-                }}
-              >
-                <div className="scene-card-row">
-                  {podeMiniatura && (
-                    <img
-                      src={gerarDataUrlPreviewCena(cena)}
-                      alt={`Pré-visualização simulada da cena ${cena.stac_id}`}
-                      className="scene-thumb"
-                      loading="lazy"
-                    />
-                  )}
-
-                  <div className="scene-card-body">
-                    <div className="scene-card-top">
-                      <span
-                        className={`badge-eo ${
-                          cena.classificacao === 'ABERTA' ? 'badge-open' : 'badge-restricted'
-                        }`}
-                      >
-                        {cena.classificacao}
-                      </span>
-                      <span className="badge-eo badge-sensor">
-                        {LABEL_SENSOR[cena.tipo_sensor]}
-                      </span>
-                    </div>
-
-                    <h3 className="scene-title">{cena.titulo}</h3>
-                    <div className="scene-stac-id mono">{cena.stac_id}</div>
-
-                    <div className="scene-meta-line">
-                      <span>{cena.regiao_label}</span>
-                      <span>{formatarDataCurtaPtBr(cena.data_aquisicao)}</span>
-                    </div>
-
-                    <div className="scene-meta-line">
-                      <span>{sistema ? sistema.sigla : cena.sistema_id}</span>
-                      <span>
-                        GSD {cena.resolucao_m} m · Nuvens:{' '}
-                        {cena.nuvens_pct !== null ? `${cena.nuvens_pct}%` : 'N/A'}
-                      </span>
-                    </div>
-
-                    <div className="scene-card-footer">
-                      <button
-                        type="button"
-                        className="btn-card-action"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (podeSincronizar) onSelecionarCena(cena.id);
-                        }}
-                      >
-                        Detalhes STAC
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-card-action btn-card-swipe"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onCompararNoSwipe(cena.id);
-                        }}
-                      >
-                        Swipe
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </article>
+                cena={cena}
+                usuarioAtual={usuarioAtual}
+                sistema={sistemasPorId.get(cena.sistema_id)}
+                selecionada={cenaSelecionadaId === cena.id}
+                emHover={cenaHoverId === cena.id}
+                onHoverCena={onHoverCena}
+                onSelecionarCena={onSelecionarCena}
+                onCompararNoSwipe={onCompararNoSwipe}
+              />
             );
           })
         )}

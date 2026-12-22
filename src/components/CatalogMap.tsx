@@ -5,6 +5,7 @@ import {
   podeSincronizarCenaNoMapa,
   podeVisualizarMiniatura,
 } from '../security/permissions';
+import { criarAuthenticatedCogTileLayer } from '../services/authenticatedTileLayer';
 import type { BBox, CenaVisivelParaUsuario, Usuario } from '../types/models';
 import { gerarDataUrlPreviewCena, LABEL_SENSOR } from '../utils/scenePreview';
 import { formatarBBox, unirBBoxes } from '../utils/spatial';
@@ -46,6 +47,8 @@ interface CatalogMapProps {
   onAlterarSwipeDireita: (id: string) => void;
   enquadrarCenaTrigger: number;
   onAbrirNovoPedido: () => void;
+  modoApi?: boolean;
+  onErroTileAutenticado?: (mensagem: string) => void;
 }
 
 function criarBasemapLayer(basemap: BasemapId): L.TileLayer {
@@ -99,10 +102,13 @@ export function CatalogMap({
   onAlterarSwipeDireita,
   enquadrarCenaTrigger,
   onAbrirNovoPedido,
+  modoApi = false,
+  onErroTileAutenticado,
 }: CatalogMapProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const basemapLayerRef = useRef<L.TileLayer | null>(null);
+  const rasterGroupRef = useRef<L.LayerGroup | null>(null);
   const footprintsGroupRef = useRef<L.LayerGroup | null>(null);
   const footprintsPorIdRef = useRef<Map<string, L.GeoJSON>>(new Map());
   const sombraGroupRef = useRef<L.LayerGroup | null>(null);
@@ -116,14 +122,17 @@ export function CatalogMap({
   const [importandoAoi, setImportandoAoi] = useState(false);
   const [swipePosPct, setSwipePosPct] = useState(50);
   const [sombraAbertaId, setSombraAbertaId] = useState<string | null>(null);
+  const [rasterCogAtivo, setRasterCogAtivo] = useState(true);
 
   const onHoverCenaRef = useRef(onHoverCena);
   const onSelecionarCenaRef = useRef(onSelecionarCena);
   const onDefinirAoiBBoxRef = useRef(onDefinirAoiBBox);
+  const onErroTileAutenticadoRef = useRef(onErroTileAutenticado);
 
   onHoverCenaRef.current = onHoverCena;
   onSelecionarCenaRef.current = onSelecionarCena;
   onDefinirAoiBBoxRef.current = onDefinirAoiBBox;
+  onErroTileAutenticadoRef.current = onErroTileAutenticado;
 
   const sombraAberta = useMemo(
     () => alertasSombra.find((s) => s.item.id === sombraAbertaId) ?? null,
@@ -191,6 +200,7 @@ export function CatalogMap({
     };
 
     criarPane('alertaSombraPane', '350');
+    criarPane('cenaRasterPane', '405');
     criarPane('cenaFootprintPane', '410');
     criarPane('swipeLeftPane', '430');
     criarPane('swipeRightPane', '435');
@@ -200,6 +210,7 @@ export function CatalogMap({
     basemapLayerRef.current = tileInicial;
 
     sombraGroupRef.current = L.layerGroup().addTo(map);
+    rasterGroupRef.current = L.layerGroup().addTo(map);
     footprintsGroupRef.current = L.layerGroup().addTo(map);
     swipeLeftGroupRef.current = L.layerGroup().addTo(map);
     swipeRightGroupRef.current = L.layerGroup().addTo(map);
@@ -220,6 +231,7 @@ export function CatalogMap({
       map.remove();
       mapRef.current = null;
       basemapLayerRef.current = null;
+      rasterGroupRef.current = null;
       footprintsGroupRef.current = null;
       footprintsPorIdRef.current.clear();
       sombraGroupRef.current = null;
@@ -294,20 +306,54 @@ export function CatalogMap({
 
       const selecionada = cenaSelecionadaId === cena.id;
       const emHover = cenaHoverId === cena.id;
+      const exibindoRasterSelecionado =
+        selecionada && modoApi && rasterCogAtivo && !swipeAtivo;
 
       layer.setStyle({
         color: selecionada ? '#38bdf8' : emHover ? '#f8fafc' : cena.preview_cor,
         weight: selecionada ? 3.5 : emHover ? 3 : 2,
         opacity: 1,
         fillColor: cena.preview_cor,
-        fillOpacity: selecionada ? 0.34 : emHover ? 0.28 : 0.16,
+        fillOpacity: exibindoRasterSelecionado
+          ? 0.06
+          : selecionada
+            ? 0.34
+            : emHover
+              ? 0.28
+              : 0.16,
       });
 
       if (selecionada) {
         layer.bringToFront();
       }
     }
-  }, [cenasCompletas, cenaSelecionadaId, cenaHoverId]);
+  }, [cenasCompletas, cenaSelecionadaId, cenaHoverId, modoApi, rasterCogAtivo, swipeAtivo]);
+
+  // Renderiza tiles COG autenticados da cena selecionada no mapa principal (modo api)
+  useEffect(() => {
+    const group = rasterGroupRef.current;
+    if (!group) return;
+
+    group.clearLayers();
+
+    if (!modoApi || !contaAtiva || !rasterCogAtivo || swipeAtivo || !cenaSelecionadaId) {
+      return;
+    }
+
+    const item = cenasCompletas.find((c) => c.cena.id === cenaSelecionadaId);
+    if (!item || !podeVisualizarMiniatura(usuarioAtual, item.cena)) {
+      return;
+    }
+
+    const { cena } = item;
+    criarAuthenticatedCogTileLayer({
+      cenaId: cena.id,
+      bbox: cena.bbox,
+      pane: 'cenaRasterPane',
+      opacity: 0.94,
+      onAuthError: (msg) => onErroTileAutenticadoRef.current?.(msg),
+    }).addTo(group);
+  }, [modoApi, contaAtiva, rasterCogAtivo, swipeAtivo, cenaSelecionadaId, cenasCompletas, usuarioAtual]);
 
   // Centraliza o mapa exclusivamente para cena autorizada por podeSincronizarCenaNoMapa
   useEffect(() => {
@@ -529,10 +575,20 @@ export function CatalogMap({
 
       const { cena } = item;
       const bounds = bboxParaLatLngBounds(cena.bbox);
-      L.imageOverlay(gerarDataUrlPreviewCena(cena), bounds, {
-        pane: paneNome,
-        opacity: 0.92,
-      }).addTo(targetGroup);
+      if (modoApi) {
+        criarAuthenticatedCogTileLayer({
+          cenaId: cena.id,
+          bbox: cena.bbox,
+          pane: paneNome,
+          opacity: 0.96,
+          onAuthError: (msg) => onErroTileAutenticadoRef.current?.(msg),
+        }).addTo(targetGroup);
+      } else {
+        L.imageOverlay(gerarDataUrlPreviewCena(cena), bounds, {
+          pane: paneNome,
+          opacity: 0.92,
+        }).addTo(targetGroup);
+      }
 
       L.rectangle(bounds, {
         pane: paneNome,
@@ -554,6 +610,7 @@ export function CatalogMap({
   }, [
     swipeAtivo,
     contaAtiva,
+    modoApi,
     swipeEsquerdaId,
     swipeDireitaId,
     cenasCompletas,
@@ -703,6 +760,18 @@ export function CatalogMap({
             </button>
           )}
         </div>
+
+        {modoApi && (
+          <button
+            type="button"
+            disabled={!contaAtiva || !cenaSelecionadaId || swipeAtivo}
+            className={`map-tool-btn ${rasterCogAtivo && cenaSelecionadaId && !swipeAtivo ? 'map-tool-btn-active' : ''}`}
+            onClick={() => setRasterCogAtivo((prev) => !prev)}
+            title="Ativar ou ocultar tiles COG autenticados da cena selecionada"
+          >
+            {rasterCogAtivo ? 'Raster COG: Ativo' : 'Raster COG: Oculto'}
+          </button>
+        )}
 
         <button
           type="button"

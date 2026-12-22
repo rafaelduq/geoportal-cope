@@ -9,9 +9,9 @@ import type {
   SistemaEspacial,
   Usuario,
 } from '../types/models';
+import { useQuicklookCena } from '../services/authenticatedMedia';
 import {
   formatarDataHoraPtBr,
-  gerarDataUrlPreviewCena,
   LABEL_SENSOR,
 } from '../utils/scenePreview';
 import { formatarBBox } from '../utils/spatial';
@@ -56,7 +56,12 @@ export function SceneDetailsPanel({
     setErroReclassificacao(null);
   }, [item?.cena.id, item?.cena.classificacao]);
 
-  if (!item || !podeVisualizarMiniatura(usuarioAtual, item.cena)) {
+  const podeVerQuicklook = Boolean(
+    item && podeVisualizarMiniatura(usuarioAtual, item.cena)
+  );
+  const previewSrc = useQuicklookCena(item?.cena ?? null, podeVerQuicklook);
+
+  if (!item || !podeVerQuicklook) {
     return null;
   }
 
@@ -156,8 +161,8 @@ export function SceneDetailsPanel({
       </div>
 
       <img
-        src={gerarDataUrlPreviewCena(cena)}
-        alt={`Pré-visualização simulada de ${cena.stac_id}`}
+        src={previewSrc}
+        alt={`Pré-visualização da cena ${cena.stac_id}`}
         className="details-preview-img"
       />
 

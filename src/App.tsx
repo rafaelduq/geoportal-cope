@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Polygon } from 'geojson';
 import {
   AdminConsoleView,
@@ -20,6 +20,7 @@ import {
   type ParametrosExecucaoEntrega,
   type ResultadoExecucaoEntrega,
 } from './components/DeliveryModal';
+import { LoginScreen } from './components/LoginScreen';
 import { MyOrdersView } from './components/MyOrdersView';
 import {
   NewOrderModal,
@@ -46,6 +47,36 @@ import {
   podeVisualizarPedido,
   type AcaoSistema,
 } from './security/permissions';
+import {
+  ApiError,
+  buscarStacApi,
+  emitirTokenDevApi,
+  formatarMensagemErroApi,
+  listarSistemasApi,
+  listarUsuariosDevApi,
+  obterApiBaseUrl,
+  obterCenaPorIdApi,
+  obterModoPersistencia,
+  obterUsuarioMeApi,
+  validarAoiArquivoApi,
+} from './services/apiClient';
+import {
+  mapearAoiSanitizadaApi,
+  mapearCenaCompletaApi,
+  mapearItensCatalogoApi,
+  mapearSistemaEspacialApi,
+  mapearUsuarioApi,
+  type DevUserOutDTO,
+  type StacSearchInDTO,
+  type UsuarioMeOutDTO,
+} from './services/apiMappers';
+import {
+  limparSessaoJwt,
+  notificarTrocaOuFimDeSessao,
+  obterTokenSessao,
+  registrarHandlerSessaoExpirada,
+  salvarSessaoJwt,
+} from './services/authSession';
 import { sanitizarArquivoGeo } from './services/geoSanitizer';
 import {
   anexarAlerta,
@@ -99,6 +130,8 @@ interface NotificacaoToast {
   mensagem: string;
 }
 
+const MODO_API = obterModoPersistencia() === 'api';
+
 const FILTROS_INICIAIS: FiltrosCatalogo = {
   busca: '',
   dataInicio: '',
@@ -107,6 +140,17 @@ const FILTROS_INICIAIS: FiltrosCatalogo = {
   sistemaId: 'TODOS',
   classificacao: 'TODAS',
 };
+
+function temFiltroStacAtivo(filtros: FiltrosCatalogo, aoi: AoiAtiva | null): boolean {
+  return Boolean(
+    aoi ||
+      filtros.dataInicio ||
+      filtros.dataFim ||
+      filtros.tipoSensor !== 'TODOS' ||
+      filtros.sistemaId !== 'TODOS' ||
+      filtros.classificacao !== 'TODAS'
+  );
+}
 
 function periodoMesAnoIntersectaFiltro(
   periodoMesAno: string,
@@ -150,8 +194,145 @@ export function App() {
   } | null>(null);
   const [toast, setToast] = useState<NotificacaoToast | null>(null);
 
+  // Estados exclusivos do modo API (Etapa B5.1 — JWT em sessionStorage)
+  const [verificandoSessaoInicial, setVerificandoSessaoInicial] = useState<boolean>(
+    () => MODO_API && Boolean(obterTokenSessao())
+  );
+  const [autenticadoApi, setAutenticadoApi] = useState(false);
+  const [avisoSessaoLogin, setAvisoSessaoLogin] = useState<string | null>(null);
+  const [usuariosDevApi, setUsuariosDevApi] = useState<DevUserOutDTO[]>([]);
+  const [usuarioDevAtivoApi, setUsuarioDevAtivoApi] = useState<DevUserOutDTO | null>(null);
+  const [usuarioMeApi, setUsuarioMeApi] = useState<UsuarioMeOutDTO | null>(null);
+  const [trocaSessaoApi, setTrocaSessaoApi] = useState(false);
+  const [sistemasApi, setSistemasApi] = useState<SistemaEspacial[]>([]);
+  const [cenasCompletasApi, setCenasCompletasApi] = useState<CenaSTAC[]>([]);
+  const [itensVisiveisApi, setItensVisiveisApi] = useState<CenaVisivelParaUsuario[]>([]);
+  const [alertasSombraPorIdApi, setAlertasSombraPorIdApi] = useState<Map<string, BBox>>(
+    () => new Map()
+  );
+  const [idsRestritasAutorizadasApi, setIdsRestritasAutorizadasApi] = useState<string[]>([]);
+  const [totalCatalogoSemFiltroApi, setTotalCatalogoSemFiltroApi] = useState(0);
+  const [carregandoCatalogoApi, setCarregandoCatalogoApi] = useState(false);
+  const [syncCatalogoTick, setSyncCatalogoTick] = useState(0);
+  const stacAbortRef = useRef<AbortController | null>(null);
+
   const mostrarToast = useCallback((novo: NotificacaoToast) => {
     setToast(novo);
+  }, []);
+
+  const avisarOperacaoPendenteB52 = useCallback(
+    (operacao: string): { ok: false; erro: string } => {
+      const mensagem = `${operacao} conectado ao backend real será ativado na Sub-etapa B5.2 (sem gravar mutações simuladas em localStorage).`;
+      mostrarToast({
+        tipo: 'info',
+        titulo: 'Operação prevista para B5.2',
+        mensagem,
+      });
+      return { ok: false, erro: mensagem };
+    },
+    [mostrarToast]
+  );
+
+  const resetarEstadoCatalogoApi = useCallback(() => {
+    stacAbortRef.current?.abort();
+    stacAbortRef.current = null;
+    setSistemasApi([]);
+    setCenasCompletasApi([]);
+    setItensVisiveisApi([]);
+    setAlertasSombraPorIdApi(new Map());
+    setIdsRestritasAutorizadasApi([]);
+    setTotalCatalogoSemFiltroApi(0);
+    setAoi(null);
+    setCenaSelecionadaId(null);
+    setCenaHoverId(null);
+    setSwipeAtivo(false);
+    setSwipeEsquerdaId('BASEMAP');
+    setSwipeDireitaId('');
+    setNovoPedidoModalAberto(false);
+    setEntregaModalContexto(null);
+  }, []);
+
+  const carregarSistemasApi = useCallback(async () => {
+    if (!MODO_API) return [] as SistemaEspacial[];
+    try {
+      const listaDto = await listarSistemasApi(false);
+      const mapeados = listaDto.map(mapearSistemaEspacialApi);
+      setSistemasApi(mapeados);
+      return mapeados;
+    } catch (erro) {
+      if (erro instanceof ApiError && erro.status === 401) {
+        return [] as SistemaEspacial[];
+      }
+      mostrarToast({
+        tipo: 'erro',
+        titulo: 'Falha ao carregar sistemas espaciais',
+        mensagem: formatarMensagemErroApi(erro),
+      });
+      return [] as SistemaEspacial[];
+    }
+  }, [mostrarToast]);
+
+  // Escuta expiração global 401 disparada pelo apiClient ou pela camada de tiles COG
+  useEffect(() => {
+    if (!MODO_API) return;
+    return registrarHandlerSessaoExpirada((mensagem) => {
+      resetarEstadoCatalogoApi();
+      setAutenticadoApi(false);
+      setUsuarioDevAtivoApi(null);
+      setUsuarioMeApi(null);
+      setAbaAtiva('CATALOGO');
+      setAvisoSessaoLogin(mensagem);
+      mostrarToast({
+        tipo: 'erro',
+        titulo: 'Sessão encerrada (401)',
+        mensagem,
+      });
+    });
+  }, [resetarEstadoCatalogoApi, mostrarToast]);
+
+  // Bootstrap da sessão JWT existente em sessionStorage
+  useEffect(() => {
+    if (!MODO_API) return;
+    const token = obterTokenSessao();
+    if (!token) {
+      setVerificandoSessaoInicial(false);
+      setAutenticadoApi(false);
+      return;
+    }
+
+    let cancelado = false;
+    setVerificandoSessaoInicial(true);
+
+    Promise.all([
+      obterUsuarioMeApi(undefined, false),
+      listarUsuariosDevApi().catch(() => [] as DevUserOutDTO[]),
+    ])
+      .then(([me, devUsers]) => {
+        if (cancelado) return;
+        setUsuariosDevApi(devUsers);
+        const correspondente = devUsers.find((u) => u.id === me.id) ?? null;
+        setUsuarioDevAtivoApi(correspondente);
+        setUsuarioMeApi(me);
+        setAutenticadoApi(true);
+        setAvisoSessaoLogin(null);
+      })
+      .catch((erro) => {
+        if (cancelado) return;
+        limparSessaoJwt();
+        setAutenticadoApi(false);
+        setUsuarioDevAtivoApi(null);
+        setUsuarioMeApi(null);
+        setAvisoSessaoLogin(formatarMensagemErroApi(erro));
+      })
+      .finally(() => {
+        if (!cancelado) {
+          setVerificandoSessaoInicial(false);
+        }
+      });
+
+    return () => {
+      cancelado = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -161,33 +342,205 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
-  const usuarioAtual = useMemo(
-    () =>
+  const usuarioAtual = useMemo(() => {
+    if (MODO_API) {
+      const fonte = usuarioMeApi ?? usuarioDevAtivoApi;
+      return fonte ? mapearUsuarioApi(fonte, idsRestritasAutorizadasApi) : null;
+    }
+    return (
       estado.usuarios.find((u) => u.id === estado.sessao_usuario_id) ??
       estado.usuarios[0] ??
-      null,
-    [estado.usuarios, estado.sessao_usuario_id]
-  );
+      null
+    );
+  }, [
+    usuarioMeApi,
+    usuarioDevAtivoApi,
+    idsRestritasAutorizadasApi,
+    estado.usuarios,
+    estado.sessao_usuario_id,
+  ]);
+
+  const usuariosTopBar = useMemo(() => {
+    if (MODO_API) {
+      return usuariosDevApi.map((u) =>
+        mapearUsuarioApi(
+          u,
+          usuarioAtual && u.id === usuarioAtual.id ? idsRestritasAutorizadasApi : []
+        )
+      );
+    }
+    return estado.usuarios;
+  }, [usuariosDevApi, usuarioAtual, idsRestritasAutorizadasApi, estado.usuarios]);
 
   const contaAtiva = useMemo(() => estaContaAtiva(usuarioAtual), [usuarioAtual]);
 
+  const sistemasLista = useMemo(
+    () => (MODO_API ? sistemasApi : estado.sistemas),
+    [sistemasApi, estado.sistemas]
+  );
+
   const sistemasPorId = useMemo(
-    () => new Map(estado.sistemas.map((s) => [s.id, s])),
-    [estado.sistemas]
+    () => new Map(sistemasLista.map((s) => [s.id, s])),
+    [sistemasLista]
+  );
+
+  const cenasLista = useMemo(
+    () => (MODO_API ? cenasCompletasApi : estado.cenas),
+    [cenasCompletasApi, estado.cenas]
   );
 
   const cenasOriginaisPorId = useMemo(
-    () => new Map(estado.cenas.map((c) => [c.id, c])),
-    [estado.cenas]
+    () => new Map(cenasLista.map((c) => [c.id, c])),
+    [cenasLista]
   );
 
+  // Carrega lista de sistemas espaciais da API após autenticação
+  useEffect(() => {
+    if (!MODO_API || !autenticadoApi || !contaAtiva) return;
+    void carregarSistemasApi();
+  }, [autenticadoApi, contaAtiva, usuarioAtual?.id, syncCatalogoTick, carregarSistemasApi]);
+
+  // Busca reativa POST /api/v1/stac/search (debounce 280 ms + AbortController)
+  useEffect(() => {
+    if (!MODO_API || !autenticadoApi || !contaAtiva || !usuarioAtual) {
+      if (MODO_API) {
+        stacAbortRef.current?.abort();
+        setCarregandoCatalogoApi(false);
+        setCenasCompletasApi([]);
+        setItensVisiveisApi([]);
+        setAlertasSombraPorIdApi(new Map());
+        setIdsRestritasAutorizadasApi([]);
+        setTotalCatalogoSemFiltroApi(0);
+      }
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      stacAbortRef.current?.abort();
+      const controller = new AbortController();
+      stacAbortRef.current = controller;
+
+      // Monta payload estrito de StacSearchIn (additionalProperties: false — sem q ou sistema_id)
+      const payload: StacSearchInDTO = {
+        limit: 100,
+        offset: 0,
+      };
+
+      if (aoi) {
+        payload.bbox = aoi.bbox;
+        if (aoi.tipo === 'UPLOAD' && aoi.featureCollection.features[0]?.geometry) {
+          payload.intersects = aoi.featureCollection.features[0]
+            .geometry as unknown as Record<string, unknown>;
+        }
+      }
+
+      if (filtros.dataInicio) {
+        payload.data_inicio = `${filtros.dataInicio}T00:00:00Z`;
+      }
+      if (filtros.dataFim) {
+        payload.data_fim = `${filtros.dataFim}T23:59:59Z`;
+      }
+      if (filtros.tipoSensor !== 'TODOS') {
+        payload.tipos_sensor = [filtros.tipoSensor];
+      }
+      if (filtros.sistemaId !== 'TODOS') {
+        const sys = sistemasPorId.get(filtros.sistemaId);
+        if (sys) {
+          payload.sistemas_codigos = [sys.sigla];
+        }
+      }
+      if (filtros.classificacao !== 'TODAS') {
+        payload.classificacao = filtros.classificacao;
+      }
+
+      const semFiltro = !temFiltroStacAtivo(filtros, aoi);
+      setCarregandoCatalogoApi(true);
+
+      buscarStacApi(payload, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) return;
+
+          const mapeado = mapearItensCatalogoApi(
+            res.itens,
+            usuarioAtual,
+            usuarioMeApi,
+            sistemasPorId,
+            obterApiBaseUrl()
+          );
+
+          setCenasCompletasApi(mapeado.cenasCompletas);
+          setItensVisiveisApi(mapeado.itensVisiveis);
+          setAlertasSombraPorIdApi(mapeado.alertasSombraPorId);
+          setIdsRestritasAutorizadasApi((atual) => {
+            const uniao = new Set([...atual, ...mapeado.idsRestritasAutorizadas]);
+            return Array.from(uniao);
+          });
+
+          if (semFiltro) {
+            setTotalCatalogoSemFiltroApi(res.total);
+          }
+        })
+        .catch((erro) => {
+          if (controller.signal.aborted) return;
+          if (erro instanceof ApiError && erro.status === 401) return;
+          mostrarToast({
+            tipo: 'erro',
+            titulo: 'Falha ao consultar catálogo STAC',
+            mensagem: formatarMensagemErroApi(erro),
+          });
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) {
+            setCarregandoCatalogoApi(false);
+          }
+        });
+    }, 280);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    autenticadoApi,
+    contaAtiva,
+    usuarioAtual?.id,
+    usuarioAtual?.status_conta,
+    usuarioAtual?.escopo_descoberta_restrita,
+    usuarioMeApi,
+    sistemasPorId,
+    filtros.dataInicio,
+    filtros.dataFim,
+    filtros.tipoSensor,
+    filtros.sistemaId,
+    filtros.classificacao,
+    aoi,
+    syncCatalogoTick,
+    mostrarToast,
+  ]);
+
   const cenasVisiveis = useMemo(
-    () => filtrarCenasVisiveis(usuarioAtual, estado.cenas),
-    [usuarioAtual, estado.cenas]
+    () =>
+      MODO_API
+        ? itensVisiveisApi
+        : filtrarCenasVisiveis(usuarioAtual, estado.cenas),
+    [itensVisiveisApi, usuarioAtual, estado.cenas]
   );
 
   const itensFiltrados = useMemo(() => {
     const termo = filtros.busca.trim().toLowerCase();
+
+    if (MODO_API) {
+      if (!termo) return cenasVisiveis;
+      return cenasVisiveis.filter((item) => {
+        if (item.modo === 'DESCOBERTA_RESTRITA') {
+          const alvo = `${item.stac_id_mascarado} ${item.regiao_label} ${item.tipo_sensor} ${item.periodo_mes_ano}`.toLowerCase();
+          return alvo.includes(termo);
+        }
+        const { cena } = item;
+        const sys = sistemasPorId.get(cena.sistema_id);
+        const alvo = `${cena.titulo} ${cena.stac_id} ${cena.regiao_label} ${cena.collection} ${cena.tipo_sensor} ${sys?.nome ?? ''} ${sys?.sigla ?? ''}`.toLowerCase();
+        return alvo.includes(termo);
+      });
+    }
 
     return cenasVisiveis.filter((item) => {
       const cenaOriginal = cenasOriginaisPorId.get(
@@ -272,6 +625,15 @@ export function App() {
     const lista: AlertaSombraMapa[] = [];
     for (const item of itensFiltrados) {
       if (item.modo !== 'DESCOBERTA_RESTRITA') continue;
+      if (MODO_API) {
+        const envelopeRegional = alertasSombraPorIdApi.get(item.id);
+        if (!envelopeRegional) continue;
+        lista.push({
+          item,
+          envelopeAproximado: envelopeRegional,
+        });
+        continue;
+      }
       const original = cenasOriginaisPorId.get(item.id);
       if (!original) continue;
       lista.push({
@@ -280,7 +642,7 @@ export function App() {
       });
     }
     return lista;
-  }, [itensFiltrados, cenasOriginaisPorId]);
+  }, [itensFiltrados, cenasOriginaisPorId, alertasSombraPorIdApi]);
 
   const itemSelecionado = useMemo(
     () =>
@@ -289,7 +651,10 @@ export function App() {
   );
 
   const pedidosVisiveis = useMemo(
-    () => estado.pedidos.filter((p) => podeVisualizarPedido(usuarioAtual, p)),
+    () =>
+      MODO_API
+        ? []
+        : estado.pedidos.filter((p) => podeVisualizarPedido(usuarioAtual, p)),
     [estado.pedidos, usuarioAtual]
   );
 
@@ -299,7 +664,7 @@ export function App() {
   );
 
   const totalPendentesFilaCope = useMemo(
-    () => contarPedidosPendentesFilaCope(estado.pedidos),
+    () => (MODO_API ? 0 : contarPedidosPendentesFilaCope(estado.pedidos)),
     [estado.pedidos]
   );
 
@@ -334,11 +699,13 @@ export function App() {
     (relatorioHigieneAdmin.excessoAdmins ? 1 : 0) +
     relatorioHigieneAdmin.inativasAindaHabilitadas.length;
 
-  const totalAlertasAtivosAdmin =
-    alertasEtirAbertos.length + totalAchadosHigieneAtivos;
+  const totalAlertasAtivosAdmin = MODO_API
+    ? 0
+    : alertasEtirAbertos.length + totalAchadosHigieneAtivos;
 
-  const resumoAlertasAdmin =
-    totalAlertasAtivosAdmin > 0
+  const resumoAlertasAdmin = MODO_API
+    ? 'Painel administrativo conectado ao backend será ativado na Sub-etapa B5.2'
+    : totalAlertasAtivosAdmin > 0
       ? `Alertas ETIR abertos: ${alertasEtirAbertos.length} (${totalAlertasCriticosAdmin} crítico(s)) · Achados de higiene de contas: ${totalAchadosHigieneAtivos}`
       : 'Nenhum alerta ETIR aberto ou pendência de higiene de contas';
 
@@ -346,11 +713,11 @@ export function App() {
   useEffect(() => {
     if (
       filtros.sistemaId !== 'TODOS' &&
-      !estado.sistemas.some((s) => s.id === filtros.sistemaId)
+      !sistemasLista.some((s) => s.id === filtros.sistemaId)
     ) {
       setFiltros((prev) => ({ ...prev, sistemaId: 'TODOS' }));
     }
-  }, [estado.sistemas, filtros.sistemaId]);
+  }, [sistemasLista, filtros.sistemaId]);
 
   const pedidosLiberacaoPorCenaId = useMemo(() => {
     const mapa: Record<string, string> = {};
@@ -426,6 +793,17 @@ export function App() {
       const atorNome = ator?.nome ?? 'Sessão inválida';
       const atorPerfil = ator?.perfil ?? 'SOLICITANTE';
 
+      if (MODO_API) {
+        if (params.exibirToast !== false) {
+          mostrarToast({
+            tipo: 'erro',
+            titulo: params.tituloToast ?? 'Ação bloqueada (permissions.ts)',
+            mensagem: params.decisao.motivo,
+          });
+        }
+        return;
+      }
+
       const resNegado = storageRepository.atualizarEstado((atual) => {
         const { estado: comLog, log } = anexarLog(atual, {
           usuario_id: atorId,
@@ -499,7 +877,162 @@ export function App() {
     [usuarioAtual, registrarNegacaoPermissao]
   );
 
+  const handleAutenticadoApi = useCallback(
+    (dados: {
+      usuariosDev: DevUserOutDTO[];
+      usuarioDev: DevUserOutDTO;
+      usuarioMe: UsuarioMeOutDTO | null;
+    }) => {
+      resetarEstadoCatalogoApi();
+      setUsuariosDevApi(dados.usuariosDev);
+      setUsuarioDevAtivoApi(dados.usuarioDev);
+      setUsuarioMeApi(dados.usuarioMe);
+      setFiltros(FILTROS_INICIAIS);
+      setAbaAtiva('CATALOGO');
+      setAvisoSessaoLogin(null);
+      setAutenticadoApi(true);
+      setSyncCatalogoTick((t) => t + 1);
+
+      const status = dados.usuarioMe?.status_conta ?? dados.usuarioDev.status_conta;
+      if (status !== 'ATIVA') {
+        mostrarToast({
+          tipo: 'erro',
+          titulo: `Conta ${status} (fail-closed)`,
+          mensagem:
+            'Sessão iniciada em modo fail-closed: consultas, tiles e ações operacionais permanecem bloqueados pelo servidor.',
+        });
+      } else {
+        mostrarToast({
+          tipo: 'sucesso',
+          titulo: 'Sessão JWT iniciada',
+          mensagem: `Autenticado como ${dados.usuarioMe?.nome ?? dados.usuarioDev.nome}.`,
+        });
+      }
+    },
+    [resetarEstadoCatalogoApi, mostrarToast]
+  );
+
+  const handleSairSessao = useCallback(() => {
+    resetarEstadoCatalogoApi();
+    limparSessaoJwt();
+    setAutenticadoApi(false);
+    setUsuarioDevAtivoApi(null);
+    setUsuarioMeApi(null);
+    setAbaAtiva('CATALOGO');
+    setFiltros(FILTROS_INICIAIS);
+    setAvisoSessaoLogin(null);
+    mostrarToast({
+      tipo: 'info',
+      titulo: 'Sessão encerrada',
+      mensagem: 'Token JWT removido de sessionStorage e Blob URLs revogados.',
+    });
+  }, [resetarEstadoCatalogoApi, mostrarToast]);
+
+  const handleSincronizarApi = useCallback(() => {
+    if (!MODO_API || !autenticadoApi) return;
+    setSyncCatalogoTick((t) => t + 1);
+    mostrarToast({
+      tipo: 'info',
+      titulo: 'Sincronizando com o servidor',
+      mensagem: 'Atualizando sistemas espaciais e catálogo STAC...',
+    });
+  }, [autenticadoApi, mostrarToast]);
+
   const handleTrocarUsuario = (novoUsuarioId: string) => {
+    if (MODO_API) {
+      if (!novoUsuarioId || trocaSessaoApi || novoUsuarioId === usuarioAtual?.id) {
+        return;
+      }
+
+      const alvoDev = usuariosDevApi.find((u) => u.id === novoUsuarioId);
+      setTrocaSessaoApi(true);
+
+      // Revoga imediatamente tiles/quicklooks da sessão anterior antes da troca
+      notificarTrocaOuFimDeSessao();
+      resetarEstadoCatalogoApi();
+
+      void (async () => {
+        try {
+          const tokenRes = await emitirTokenDevApi({ usuario_id: novoUsuarioId });
+          salvarSessaoJwt(tokenRes.access_token, tokenRes.expira_em);
+
+          let usuarioMe: UsuarioMeOutDTO | null = null;
+          try {
+            usuarioMe = await obterUsuarioMeApi(undefined, false);
+          } catch (erroMe) {
+            if (erroMe instanceof ApiError && erroMe.status === 403) {
+              usuarioMe = null;
+            } else {
+              throw erroMe;
+            }
+          }
+
+          const novoUsuarioMapeado = mapearUsuarioApi(
+            usuarioMe ?? tokenRes.usuario,
+            []
+          );
+          setUsuarioDevAtivoApi(tokenRes.usuario);
+          setUsuarioMeApi(usuarioMe);
+
+          const podeFila = podeGerenciarPedidos(novoUsuarioMapeado);
+          const podeAdmin = Boolean(
+            estaContaAtiva(novoUsuarioMapeado) &&
+              podeGerenciarContas(novoUsuarioMapeado) &&
+              podeGerenciarSistemas(novoUsuarioMapeado) &&
+              podeAcessarAuditoriaETIR(novoUsuarioMapeado)
+          );
+
+          if (abaAtiva === 'CONSOLE_ADMIN' && !podeAdmin) {
+            setAbaAtiva('CATALOGO');
+            mostrarToast({
+              tipo: 'erro',
+              titulo: 'Console ADMIN bloqueado (fail-closed)',
+              mensagem: `${novoUsuarioMapeado.nome} não possui permissão ativa para o Console ADMIN.`,
+            });
+          } else if (abaAtiva === 'FILA_COPE' && !podeFila) {
+            setAbaAtiva('CATALOGO');
+            mostrarToast({
+              tipo: 'erro',
+              titulo: 'Fila COPE bloqueada (fail-closed)',
+              mensagem: `${novoUsuarioMapeado.nome} não possui permissão ativa para a Fila COPE.`,
+            });
+          } else if (!estaContaAtiva(novoUsuarioMapeado)) {
+            mostrarToast({
+              tipo: 'erro',
+              titulo: `Conta ${novoUsuarioMapeado.status_conta} (fail-closed)`,
+              mensagem:
+                'Consultas, tiles COG e operações foram bloqueados para esta sessão.',
+            });
+          } else {
+            mostrarToast({
+              tipo: 'info',
+              titulo: 'Sessão alterada (novo JWT)',
+              mensagem: `Perfil ativo: ${novoUsuarioMapeado.nome}.`,
+            });
+          }
+
+          if (
+            novoUsuarioMapeado.perfil === 'SOLICITANTE' &&
+            novoUsuarioMapeado.escopo_descoberta_restrita === 'SILENCIOSO' &&
+            filtros.classificacao === 'RESTRITA'
+          ) {
+            setFiltros((prev) => ({ ...prev, classificacao: 'TODAS' }));
+          }
+
+          setSyncCatalogoTick((t) => t + 1);
+        } catch (erro) {
+          mostrarToast({
+            tipo: 'erro',
+            titulo: `Falha ao alternar para ${alvoDev?.nome ?? 'perfil selecionado'}`,
+            mensagem: formatarMensagemErroApi(erro),
+          });
+        } finally {
+          setTrocaSessaoApi(false);
+        }
+      })();
+      return;
+    }
+
     const proximoUsuario = estado.usuarios.find((u) => u.id === novoUsuarioId);
     const bloqueioFilaNaTroca =
       abaAtiva === 'FILA_COPE' && !podeGerenciarPedidos(proximoUsuario);
@@ -657,11 +1190,44 @@ export function App() {
     (bbox: BBox) => {
       if (!usuarioAtual || !contaAtiva) return;
 
+      const fcLocal = criarFeatureCollectionDeBBox(bbox);
+
+      if (MODO_API) {
+        const conteudo = JSON.stringify(fcLocal);
+        const arquivo = new File([conteudo], 'aoi-bbox.geojson', {
+          type: 'application/geo+json',
+        });
+
+        void validarAoiArquivoApi(arquivo)
+          .then(({ data }) => {
+            const aoiValidada = mapearAoiSanitizadaApi(
+              data,
+              formatarBBox(bbox),
+              'BBOX'
+            );
+            setAoi(aoiValidada);
+            mostrarToast({
+              tipo: 'info',
+              titulo: 'AOI validada e aplicada',
+              mensagem: `Filtro espacial ativo: ${aoiValidada.label}.`,
+            });
+          })
+          .catch((erro) => {
+            if (erro instanceof ApiError && erro.status === 401) return;
+            mostrarToast({
+              tipo: 'erro',
+              titulo: 'AOI rejeitada pelo servidor',
+              mensagem: formatarMensagemErroApi(erro),
+            });
+          });
+        return;
+      }
+
       const novaAoi: AoiAtiva = {
         tipo: 'BBOX',
         label: formatarBBox(bbox),
         bbox,
-        featureCollection: criarFeatureCollectionDeBBox(bbox),
+        featureCollection: fcLocal,
       };
       setAoi(novaAoi);
 
@@ -695,6 +1261,15 @@ export function App() {
       const resultado = await sanitizarArquivoGeo(arquivo);
 
       if (!resultado.ok) {
+        if (MODO_API) {
+          mostrarToast({
+            tipo: 'erro',
+            titulo: `Upload bloqueado (${resultado.codigoErro})`,
+            mensagem: `${resultado.motivo} Renderização no mapa impedida localmente antes do envio ao servidor.`,
+          });
+          return;
+        }
+
         const res = storageRepository.atualizarEstado((atual) => {
           const { estado: comLog, log } = anexarLog(atual, {
             usuario_id: usuarioAtual.id,
@@ -726,6 +1301,31 @@ export function App() {
           titulo: `Upload bloqueado (${resultado.codigoErro})`,
           mensagem: `${resultado.motivo} Renderização no mapa impedida e evento registrado na auditoria ETIR.`,
         });
+        return;
+      }
+
+      if (MODO_API) {
+        try {
+          const { data } = await validarAoiArquivoApi(arquivo);
+          const aoiServidor = mapearAoiSanitizadaApi(
+            data,
+            resultado.nomeArquivo,
+            'UPLOAD'
+          );
+          setAoi(aoiServidor);
+          mostrarToast({
+            tipo: 'sucesso',
+            titulo: 'AOI sanitizada (cliente + servidor)',
+            mensagem: `${resultado.nomeArquivo} validado em /api/v1/aoi/validar (${data.num_vertices} vértice(s), ${data.area_km2_aprox.toFixed(1)} km²).`,
+          });
+        } catch (erro) {
+          if (erro instanceof ApiError && erro.status === 401) return;
+          mostrarToast({
+            tipo: 'erro',
+            titulo: 'AOI bloqueada por /api/v1/aoi/validar',
+            mensagem: formatarMensagemErroApi(erro),
+          });
+        }
         return;
       }
 
@@ -761,6 +1361,11 @@ export function App() {
 
   const handleSolicitarLiberacao = useCallback(
     (cenaId: string) => {
+      if (MODO_API) {
+        avisarOperacaoPendenteB52('Solicitação de liberação de cena RESTRITA (POST /api/v1/pedidos)');
+        return;
+      }
+
       const cena: CenaSTAC | undefined = cenasOriginaisPorId.get(cenaId);
       const decisao = podeExecutarAcao(usuarioAtual, 'SOLICITAR_LIBERACAO_CENA', {
         cena,
@@ -923,8 +1528,46 @@ export function App() {
         return;
       }
       setCenaSelecionadaId(cenaId);
+
+      if (MODO_API) {
+        void obterCenaPorIdApi(cenaId)
+          .then((dto) => {
+            if (dto.tipo_projecao === 'COMPLETA') {
+              const atualizada = mapearCenaCompletaApi(
+                dto,
+                sistemasPorId,
+                obterApiBaseUrl()
+              );
+              setCenasCompletasApi((prev) =>
+                prev.map((c) => (c.id === atualizada.id ? atualizada : c))
+              );
+              setItensVisiveisApi((prev) =>
+                prev.map((it) =>
+                  it.modo === 'COMPLETO' && it.cena.id === atualizada.id
+                    ? { ...it, cena: atualizada }
+                    : it
+                )
+              );
+            } else {
+              // Servidor rebaixou a cena para DESCOBERTA_REGIONAL_05
+              setCenaSelecionadaId((atual) => (atual === cenaId ? null : atual));
+              setSyncCatalogoTick((t) => t + 1);
+            }
+          })
+          .catch((erro) => {
+            if (erro instanceof ApiError && erro.status === 401) return;
+            if (erro instanceof ApiError && (erro.status === 403 || erro.status === 404)) {
+              setCenaSelecionadaId((atual) => (atual === cenaId ? null : atual));
+              mostrarToast({
+                tipo: 'erro',
+                titulo: 'Cena indisponível para esta sessão',
+                mensagem: formatarMensagemErroApi(erro),
+              });
+            }
+          });
+      }
     },
-    [cenasOriginaisPorId, usuarioAtual]
+    [cenasOriginaisPorId, usuarioAtual, sistemasPorId, mostrarToast]
   );
 
   const handleCentralizarCena = useCallback(
@@ -975,6 +1618,14 @@ export function App() {
   const handleAbrirNovoPedido = useCallback(() => {
     const decisao = podeExecutarAcao(usuarioAtual, 'CRIAR_PEDIDO');
     if (!decisao.permitido) {
+      if (MODO_API) {
+        mostrarToast({
+          tipo: 'erro',
+          titulo: 'Criação de pedido bloqueada',
+          mensagem: decisao.motivo,
+        });
+        return;
+      }
       const resNegado = storageRepository.atualizarEstado((atual) => {
         const atorId = usuarioAtual?.id ?? 'sessao-ausente';
         const atorNome = usuarioAtual?.nome ?? 'Sessão inválida';
@@ -1025,6 +1676,15 @@ export function App() {
       const resultado = await sanitizarArquivoGeo(arquivo);
 
       if (!resultado.ok) {
+        if (MODO_API) {
+          mostrarToast({
+            tipo: 'erro',
+            titulo: `Upload bloqueado (${resultado.codigoErro})`,
+            mensagem: `${resultado.motivo} Bloqueado localmente antes do envio ao servidor.`,
+          });
+          return { ok: false, erro: resultado.motivo };
+        }
+
         const res = storageRepository.atualizarEstado((atual) => {
           const { estado: comLog, log } = anexarLog(atual, {
             usuario_id: usuarioAtual.id,
@@ -1057,6 +1717,42 @@ export function App() {
           mensagem: `${resultado.motivo} Evento registrado na auditoria ETIR.`,
         });
         return { ok: false, erro: resultado.motivo };
+      }
+
+      if (MODO_API) {
+        try {
+          const { data } = await validarAoiArquivoApi(arquivo);
+          const aoiServidor = mapearAoiSanitizadaApi(
+            data,
+            resultado.nomeArquivo,
+            'UPLOAD'
+          );
+          setAoi(aoiServidor);
+          mostrarToast({
+            tipo: 'sucesso',
+            titulo: 'AOI do pedido validada',
+            mensagem: `${resultado.nomeArquivo} aprovado em /api/v1/aoi/validar (${data.area_km2_aprox.toFixed(1)} km²).`,
+          });
+          return {
+            ok: true,
+            aoi: {
+              origem: 'UPLOAD',
+              label: aoiServidor.label,
+              bbox: aoiServidor.bbox,
+              featureCollection: aoiServidor.featureCollection,
+            },
+          };
+        } catch (erro) {
+          const msg = formatarMensagemErroApi(erro);
+          if (!(erro instanceof ApiError && erro.status === 401)) {
+            mostrarToast({
+              tipo: 'erro',
+              titulo: 'AOI rejeitada por /api/v1/aoi/validar',
+              mensagem: msg,
+            });
+          }
+          return { ok: false, erro: msg };
+        }
       }
 
       const aoiNova: AoiAtiva = {
@@ -1096,6 +1792,11 @@ export function App() {
 
   const handleSubmeterPedido = useCallback(
     (dados: DadosSubmissaoPedido): boolean => {
+      if (MODO_API) {
+        avisarOperacaoPendenteB52('Criação de pedido STAPI (POST /api/v1/pedidos)');
+        return false;
+      }
+
       const decisaoCriar = podeExecutarAcao(usuarioAtual, 'CRIAR_PEDIDO');
       if (!decisaoCriar.permitido || !usuarioAtual) {
         mostrarToast({
@@ -1453,6 +2154,17 @@ export function App() {
       const decisao = podeExecutarAcao(usuarioAtual, 'BAIXAR_CENA', { cena });
 
       if (!decisao.permitido || !cena) {
+        if (MODO_API) {
+          mostrarToast({
+            tipo: 'erro',
+            titulo: 'Entrega bloqueada (permissions.ts)',
+            mensagem:
+              cena?.classificacao === 'RESTRITA'
+                ? 'Esta cena é classificada como RESTRITA e aguarda liberação formal do COPE.'
+                : decisao.motivo,
+          });
+          return;
+        }
         const resNegado = storageRepository.atualizarEstado((atual) => {
           const atorId = usuarioAtual?.id ?? 'sessao-ausente';
           const atorNome = usuarioAtual?.nome ?? 'Sessão inválida';
@@ -1510,6 +2222,13 @@ export function App() {
 
   const handleExecutarEntrega = useCallback(
     (params: ParametrosExecucaoEntrega): ResultadoExecucaoEntrega => {
+      if (MODO_API) {
+        const { erro } = avisarOperacaoPendenteB52(
+          'Execução real de entrega SAR/COG (POST /api/v1/entregas e download SHA-256)'
+        );
+        return { ok: false, motivoErro: erro };
+      }
+
       if (!entregaModalContexto) {
         return { ok: false, motivoErro: 'Nenhuma cena selecionada para entrega.' };
       }
@@ -1667,6 +2386,9 @@ export function App() {
       novaPrioridade: PrioridadePedido,
       justificativa: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Repriorização (/api/v1/fila-cope/{pedido_id}/repriorizar)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -1773,6 +2495,9 @@ export function App() {
       sistemaId: string,
       observacao?: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Definição de sistema na Fila COPE');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -1882,6 +2607,9 @@ export function App() {
       sistemaId?: string,
       observacao?: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Transição STAPI (/api/v1/fila-cope/{pedido_id}/avancar-status)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2017,6 +2745,9 @@ export function App() {
       cenaId: string,
       observacao?: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Atendimento pelo acervo (/api/v1/fila-cope/{pedido_id}/atender-acervo)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2153,6 +2884,9 @@ export function App() {
 
   const handleAprovarLiberacaoPedido = useCallback(
     (pedidoId: string, observacao?: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Aprovação de liberação (/api/v1/fila-cope/{pedido_id}/aprovar-liberacao)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'APROVAR_LIBERACAO_ACESSO');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2289,6 +3023,9 @@ export function App() {
 
   const handleRejeitarPedido = useCallback(
     (pedidoId: string, motivo: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Rejeição de pedido (/api/v1/fila-cope/{pedido_id}/rejeitar)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2398,6 +3135,9 @@ export function App() {
       pedidoId: string,
       dados: DadosIngestaoSimulada
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Ingestão de cena (/api/v1/fila-cope/{pedido_id}/concluir-ingestao)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_PEDIDOS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2556,6 +3296,9 @@ export function App() {
       novaClassificacao: ClassificacaoCena,
       motivo: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Reclassificação de cena (/api/v1/admin/cenas/{cena_id}/reclassificar)');
+      }
       const cenaAlvo = cenasOriginaisPorId.get(cenaId);
       const decisao = podeExecutarAcao(usuarioAtual, 'ALTERAR_CLASSIFICACAO_CENA', {
         cena: cenaAlvo,
@@ -2701,6 +3444,9 @@ export function App() {
       dados: DadosFormularioUsuarioAdmin,
       usuarioEditandoId?: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Gestão de contas (/api/v1/admin/usuarios)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2897,6 +3643,9 @@ export function App() {
 
   const handleBloquearContaImediato = useCallback(
     (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Bloqueio de conta (/api/v1/admin/usuarios/{usuario_id}/status)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -2988,6 +3737,9 @@ export function App() {
 
   const handleInativarContaAdmin = useCallback(
     (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Inativação de conta (/api/v1/admin/usuarios/{usuario_id}/status)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3072,6 +3824,9 @@ export function App() {
       usuarioAlvoId: string,
       justificativa: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Reativação de conta (/api/v1/admin/usuarios/{usuario_id}/status)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3145,6 +3900,9 @@ export function App() {
 
   const handleRemoverUsuarioSeguro = useCallback(
     (usuarioAlvoId: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Remoção de conta (DELETE /api/v1/admin/usuarios/{usuario_id})');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_CONTAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3236,6 +3994,9 @@ export function App() {
       dados: DadosFormularioSistemaAdmin,
       sistemaEditandoId?: string
     ): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Cadastro/edição de sistema (/api/v1/admin/sistemas)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3368,6 +4129,9 @@ export function App() {
 
   const handleAlternarStatusSistema = useCallback(
     (sistemaId: string, novoAtivo: boolean): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Ativação/inativação de sistema (/api/v1/admin/sistemas/{sistema_id})');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3429,6 +4193,9 @@ export function App() {
 
   const handleRemoverSistemaSeguro = useCallback(
     (sistemaId: string): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Remoção de sistema (DELETE /api/v1/admin/sistemas/{sistema_id})');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'GERENCIAR_SISTEMAS');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3500,6 +4267,9 @@ export function App() {
 
   const handleAlternarResolucaoAlertaEtir = useCallback(
     (alertaId: string, resolvido: boolean): { ok: boolean; erro?: string } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Atualização de alerta ETIR (PATCH /api/v1/admin/alertas/{alerta_id})');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'ACESSAR_AUDITORIA_ETIR');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3569,6 +4339,9 @@ export function App() {
       erro?: string;
       contexto?: ContextoEnriquecidoIncidenteETIR;
     } => {
+      if (MODO_API) {
+        return avisarOperacaoPendenteB52('Exportação ETIR (/api/v1/admin/alertas/{alerta_id}/pacote-etir)');
+      }
       const decisao = podeExecutarAcao(usuarioAtual, 'EXPORTAR_PACOTE_ETIR');
       if (!decisao.permitido || !usuarioAtual) {
         registrarNegacaoPermissao({
@@ -3644,14 +4417,53 @@ export function App() {
     [entregaModalContexto, cenasOriginaisPorId]
   );
 
+  const handleErroTileAutenticado = useCallback(
+    (mensagem: string) => {
+      mostrarToast({
+        tipo: 'erro',
+        titulo: 'Acesso a tile COG negado',
+        mensagem,
+      });
+    },
+    [mostrarToast]
+  );
+
+  if (MODO_API && verificandoSessaoInicial) {
+    return (
+      <div className="login-page">
+        <div className="login-verifying-card" role="status">
+          <strong>Validando sessão JWT do Geoportal do COPE...</strong>
+          <span>Consultando /api/v1/auth/me no backend.</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (MODO_API && !autenticadoApi) {
+    return (
+      <LoginScreen
+        avisoExterno={avisoSessaoLogin}
+        onAutenticado={handleAutenticadoApi}
+      />
+    );
+  }
+
+  const totalCenasCabecalho = MODO_API
+    ? Math.max(totalCatalogoSemFiltroApi, cenasVisiveis.length)
+    : cenasVisiveis.length;
+
   return (
     <div className="eo-app-shell">
       <TopBar
-        usuarios={estado.usuarios}
+        usuarios={usuariosTopBar}
         usuarioAtual={usuarioAtual}
         onTrocarUsuario={handleTrocarUsuario}
         onResetarDemo={handleResetarDemo}
-        totalCenasVisiveis={cenasVisiveis.length}
+        modoApi={MODO_API}
+        carregandoSessaoOuDados={trocaSessaoApi || carregandoCatalogoApi}
+        onSincronizarApi={handleSincronizarApi}
+        onSair={handleSairSessao}
+        totalCenasVisiveis={totalCenasCabecalho}
         abaAtiva={abaAtiva}
         onTrocarAba={handleTrocarAba}
         totalPedidosVisiveis={pedidosVisiveis.length}
@@ -3668,9 +4480,9 @@ export function App() {
           <CatalogSidebar
             usuarioAtual={usuarioAtual}
             contaAtiva={contaAtiva}
-            sistemas={estado.sistemas}
+            sistemas={sistemasLista}
             itensFiltrados={itensFiltrados}
-            totalVisiveisSemFiltro={cenasVisiveis.length}
+            totalVisiveisSemFiltro={totalCenasCabecalho}
             filtros={filtros}
             onAtualizarFiltros={handleAtualizarFiltros}
             onLimparFiltros={() => setFiltros(FILTROS_INICIAIS)}
@@ -3688,6 +4500,7 @@ export function App() {
             onAbrirNovoPedido={handleAbrirNovoPedido}
             recolhido={sidebarRecolhida}
             onAlternarRecolhido={() => setSidebarRecolhida((r) => !r)}
+            carregandoCatalogo={MODO_API && carregandoCatalogoApi}
           />
 
           <div className="eo-map-region">
@@ -3714,6 +4527,8 @@ export function App() {
               onAlterarSwipeDireita={setSwipeDireitaId}
               enquadrarCenaTrigger={enquadrarCenaTrigger}
               onAbrirNovoPedido={handleAbrirNovoPedido}
+              modoApi={MODO_API}
+              onErroTileAutenticado={handleErroTileAutenticado}
             />
 
             <SceneDetailsPanel
@@ -3737,10 +4552,10 @@ export function App() {
           <MyOrdersView
             usuarioAtual={usuarioAtual}
             contaAtiva={contaAtiva}
-            usuarios={estado.usuarios}
-            sistemas={estado.sistemas}
-            cenas={estado.cenas}
-            pedidos={estado.pedidos}
+            usuarios={usuariosTopBar}
+            sistemas={sistemasLista}
+            cenas={cenasLista}
+            pedidos={MODO_API ? [] : estado.pedidos}
             temAoiMapa={Boolean(aoi)}
             onAbrirNovoPedido={handleAbrirNovoPedido}
             onVerAoiNoMapa={handleVerAoiPedidoNoMapa}
@@ -3759,10 +4574,10 @@ export function App() {
           <CopeQueueView
             usuarioAtual={usuarioAtual}
             contaAtiva={contaAtiva}
-            usuarios={estado.usuarios}
-            sistemas={estado.sistemas}
-            cenas={estado.cenas}
-            pedidos={estado.pedidos}
+            usuarios={usuariosTopBar}
+            sistemas={sistemasLista}
+            cenas={cenasLista}
+            pedidos={MODO_API ? [] : estado.pedidos}
             onVoltarCatalogo={() => setAbaAtiva('CATALOGO')}
             onVerAoiNoMapa={handleVerAoiPedidoNoMapa}
             onAbrirCenaNoMapa={handleAbrirCenaDoPedidoNoMapa}
@@ -3808,8 +4623,8 @@ export function App() {
         aberto={novoPedidoModalAberto}
         usuarioAtual={usuarioAtual}
         contaAtiva={contaAtiva}
-        sistemas={estado.sistemas}
-        cenas={estado.cenas}
+        sistemas={sistemasLista}
+        cenas={cenasLista}
         aoiMapa={aoi}
         dataInicioPadrao={filtros.dataInicio}
         dataFimPadrao={filtros.dataFim}

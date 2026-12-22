@@ -12,6 +12,10 @@ interface TopBarProps {
   usuarioAtual: Usuario | null;
   onTrocarUsuario: (usuarioId: string) => void;
   onResetarDemo: () => void;
+  modoApi?: boolean;
+  carregandoSessaoOuDados?: boolean;
+  onSincronizarApi?: () => void;
+  onSair?: () => void;
   totalCenasVisiveis: number;
   abaAtiva: AbaPrincipal;
   onTrocarAba: (aba: AbaPrincipal) => void;
@@ -40,6 +44,10 @@ export function TopBar({
   usuarioAtual,
   onTrocarUsuario,
   onResetarDemo,
+  modoApi = false,
+  carregandoSessaoOuDados = false,
+  onSincronizarApi,
+  onSair,
   totalCenasVisiveis,
   abaAtiva,
   onTrocarAba,
@@ -84,6 +92,14 @@ export function TopBar({
             <div className="brand-title-row">
               <h1 className="brand-title">Geoportal do COPE</h1>
               <span className="brand-module-pill">{rotuloModulo}</span>
+              {modoApi && (
+                <span
+                  className="api-mode-pill mono"
+                  title="Conectado ao backend real (JWT em sessionStorage)"
+                >
+                  API · JWT
+                </span>
+              )}
             </div>
             <p className="brand-subtitle">
               Acervo STAC 1.0.0 · {totalCenasVisiveis} cena(s) visível(is) · {totalPedidosVisiveis}{' '}
@@ -175,6 +191,7 @@ export function TopBar({
               aria-label="Alternar usuário ativo"
               className="user-select"
               value={usuarioAtual?.id ?? ''}
+              disabled={carregandoSessaoOuDados}
               onChange={(e) => onTrocarUsuario(e.target.value)}
             >
               {usuarios.map((u) => (
@@ -194,14 +211,41 @@ export function TopBar({
           </div>
         </div>
 
-        <button
-          type="button"
-          className="btn-reset-demo"
-          onClick={onResetarDemo}
-          title="Restaurar dados iniciais simulados (seed.ts)"
-        >
-          Resetar Demo
-        </button>
+        {modoApi ? (
+          <div className="topbar-session-actions">
+            {onSincronizarApi && (
+              <button
+                type="button"
+                className="btn-reset-demo"
+                disabled={carregandoSessaoOuDados}
+                onClick={onSincronizarApi}
+                title="Recarregar sistemas e catálogo STAC do servidor"
+              >
+                {carregandoSessaoOuDados ? 'Sincronizando...' : 'Sincronizar'}
+              </button>
+            )}
+            {onSair && (
+              <button
+                type="button"
+                className="btn-logout-session"
+                disabled={carregandoSessaoOuDados}
+                onClick={onSair}
+                title="Encerrar sessão JWT em sessionStorage e voltar à tela de acesso"
+              >
+                Sair
+              </button>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="btn-reset-demo"
+            onClick={onResetarDemo}
+            title="Restaurar dados iniciais simulados (seed.ts)"
+          >
+            Resetar Demo
+          </button>
+        )}
       </div>
     </header>
   );
